@@ -26,7 +26,7 @@ function loader(name: string): string {
  * webpack's `resourcePath`, which is a realpath even when the package
  * is installed through a symlink.
  */
-export const REGISTRY_STUB_PATH = realpathSync(
+export const REGISTRY_STUB_PATH = realpathSync.native(
   resolveExisting(['../../registry.css', '../registry.css'])
 )
 export const REWRITE_LOADER_PATH = loader('rewrite-loader.js')

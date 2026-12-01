@@ -10,7 +10,6 @@
  */
 import { createHash } from 'node:crypto'
 import { existsSync, readFileSync } from 'node:fs'
-import { realpath } from 'node:fs/promises'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import {
@@ -137,8 +136,7 @@ export class AtomicCssModulesWebpackPlugin {
     const sync = async (): Promise<void> => {
       state.resetCompilationFiles()
       const cacheCleared = state.configure({
-        // Resolved module paths are realpaths; a symlinked context would not match.
-        root: await resolveContextRoot(compiler.context),
+        root: compiler.context,
         debugNames,
         sourceMap: Boolean(compiler.options.devtool),
       })
@@ -308,14 +306,6 @@ function isAssetCompilation(value: unknown): value is AssetCompilation {
     'tap' in value.hooks.processAssets &&
     typeof value.hooks.processAssets.tap === 'function'
   )
-}
-
-async function resolveContextRoot(context: string): Promise<string> {
-  try {
-    return await realpath(context)
-  } catch {
-    return path.resolve(context)
-  }
 }
 
 function stableStateId(compiler: CompilerLike, version: string): string {

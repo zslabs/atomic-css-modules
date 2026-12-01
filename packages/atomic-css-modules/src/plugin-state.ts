@@ -6,7 +6,7 @@
  * materialization, and per-module rewriting. Adapters wire these into their
  * own lifecycle hooks.
  */
-import { promises as fs } from 'node:fs'
+import { promises as fs, realpathSync } from 'node:fs'
 import path from 'node:path'
 import { FileScanCache, contentHash } from './file-scan-cache.js'
 import { isOverrideConflictError } from './override-conflicts.js'
@@ -108,6 +108,33 @@ export function isJsModule(filePath: string): boolean {
 
 export function toPosixPath(filePath: string): string {
   return filePath.replaceAll('\\', '/')
+}
+
+const realpathMemo = new Map<string, string>()
+
+/**
+ * Resolves symlinks and Windows 8.3 short paths (`RUNNER~1` -> `runneradmin`)
+ * so `root`, bundler `resourcePath`s, and watcher events agree on one key
+ * even when a file has just been deleted (via parent directory realpath).
+ */
+export function canonicalPath(filePath: string): string {
+  const resolved = path.resolve(filePath)
+  const cached = realpathMemo.get(resolved)
+  if (cached !== undefined) return cached
+  try {
+    const real = realpathSync.native(resolved)
+    realpathMemo.set(resolved, real)
+    return real
+  } catch {
+    try {
+      return path.join(
+        realpathSync.native(path.dirname(resolved)),
+        path.basename(resolved)
+      )
+    } catch {
+      return resolved
+    }
+  }
 }
 
 const matchGlobFn = path.posix.matchesGlob ?? path.matchesGlob
@@ -309,9 +336,36 @@ export function createAtomicPluginState(
     return cache.registry()
   }
 
+  function normalizeToRoot(filePath: string): string {
+    const resolved = path.resolve(filePath)
+    const directRel = path.relative(root, resolved)
+    if (
+      directRel === '' ||
+      (!directRel.startsWith('..') && !path.isAbsolute(directRel))
+    ) {
+      return resolved
+    }
+    const canonicalRoot = canonicalPath(root)
+    const canonicalFile = canonicalPath(resolved)
+    const canonicalRel = path.relative(canonicalRoot, canonicalFile)
+    if (
+      canonicalRel === '' ||
+      (!canonicalRel.startsWith('..') && !path.isAbsolute(canonicalRel))
+    ) {
+      return path.join(root, canonicalRel)
+    }
+    return resolved
+  }
+
   function isMatchingCssModule(filePath: string): boolean {
-    const relativeId = toPosixPath(path.relative(root, filePath))
-    if (relativeId.startsWith('../') || path.isAbsolute(relativeId)) {
+    const normalized = normalizeToRoot(filePath)
+    const relativeId = toPosixPath(path.relative(root, normalized))
+    if (
+      relativeId === '' ||
+      relativeId.startsWith('../') ||
+      relativeId === '..' ||
+      path.isAbsolute(relativeId)
+    ) {
       return false
     }
     return (
@@ -321,11 +375,12 @@ export function createAtomicPluginState(
   }
 
   async function runSyncFromDisk(): Promise<AtomizationReport> {
-    const filePaths = await findMatchingFiles(
+    const rawPaths = await findMatchingFiles(
       root,
       includePatterns,
       excludePatterns
     )
+    const filePaths = rawPaths.map((filePath) => normalizeToRoot(filePath))
     filePaths.sort((left, right) => left.localeCompare(right))
     cache.retain(filePaths)
     activeSubsetRegistry = undefined
@@ -366,9 +421,11 @@ export function createAtomicPluginState(
   }
 
   async function applyWatchChanges(
-    modified: ReadonlySet<string>,
-    removed: ReadonlySet<string>
+    rawModified: ReadonlySet<string>,
+    rawRemoved: ReadonlySet<string>
   ): Promise<boolean> {
+    const modified = new Set([...rawModified].map(normalizeToRoot))
+    const removed = new Set([...rawRemoved].map(normalizeToRoot))
     let dirty = false
     const allChanged = new Set([...modified, ...removed])
     const dependents = invalidateImportedDependents(allChanged)
@@ -449,9 +506,11 @@ export function createAtomicPluginState(
         for (const spec of code.matchAll(pattern)) {
           const request = spec[1]
           if (!request) continue
-          const resolved = path.isAbsolute(request)
-            ? request
-            : path.resolve(path.dirname(filePath), request)
+          const resolved = normalizeToRoot(
+            path.isAbsolute(request)
+              ? request
+              : path.resolve(path.dirname(filePath), request)
+          )
           if (!isMatchingCssModule(resolved) || seen.has(resolved)) continue
           extra.add(resolved)
         }
@@ -460,7 +519,8 @@ export function createAtomicPluginState(
     return Promise.all([...extra].map((filePath) => readIfCss(filePath)))
   }
 
-  async function applyFileChange(filePath: string): Promise<void> {
+  async function applyFileChange(rawFilePath: string): Promise<void> {
+    const filePath = normalizeToRoot(rawFilePath)
     const dependents = invalidateImportedDependents(new Set([filePath]))
     const toRefresh = isMatchingCssModule(filePath)
       ? [filePath, ...dependents]
@@ -490,10 +550,11 @@ export function createAtomicPluginState(
   }
 
   async function rewriteCssModule(
-    filePath: string,
+    rawFilePath: string,
     code: string,
     compiled = false
   ): Promise<RewrittenModule | null> {
+    const filePath = normalizeToRoot(rawFilePath)
     if (!isMatchingCssModule(filePath)) return null
 
     let source: SourceFile
@@ -542,7 +603,7 @@ export function createAtomicPluginState(
   }
 
   function useCompilationFiles(filePaths: readonly string[]): void {
-    activeFiles = new Set(filePaths)
+    activeFiles = new Set(filePaths.map(normalizeToRoot))
     activeSubsetRegistry = undefined
   }
 
@@ -564,7 +625,7 @@ export function createAtomicPluginState(
       return currentRegistry().hash
     },
     configure(settings) {
-      root = settings.root
+      root = path.resolve(settings.root)
       debugNames = settings.debugNames
       sourceMap = settings.sourceMap
       const cleared = cache.setDebugNames(debugNames)
@@ -599,10 +660,10 @@ export function createAtomicPluginState(
       return cache.takeRemappedFiles()
     },
     rememberBuiltModule(filePath, module) {
-      builtModules.set(filePath, module)
+      builtModules.set(normalizeToRoot(filePath), module)
     },
     builtModule(filePath) {
-      return builtModules.get(filePath)
+      return builtModules.get(normalizeToRoot(filePath))
     },
     noteEmittedRegistryHash(hash) {
       emittedRegistryHash = hash
