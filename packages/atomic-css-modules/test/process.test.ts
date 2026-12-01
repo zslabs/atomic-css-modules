@@ -1175,4 +1175,27 @@ describe('registry definitions & condition grouping', () => {
       rmSync(dir, { recursive: true, force: true })
     }
   })
+
+  it('orders bare atoms before @media overrides in ascending breakpoint order and merges shared @media wrappers across properties', () => {
+    const result = processCssModules(
+      [
+        {
+          filePath: 'card.module.css',
+          code: `
+            .card { color: blue; font-size: 18px; }
+            @media (min-width: 1024px) { .card { font-size: 12px; } }
+            @media (min-width: 768px) { .card { color: red; display: flex; font-size: 14px; } }
+          `,
+        },
+      ],
+      { registryImportPath }
+    )
+    const bareIndex = result.registryCss.indexOf('font-size: 18px')
+    const mdIndex = result.registryCss.indexOf('@media (width >= 768px)')
+    const lgIndex = result.registryCss.indexOf('@media (width >= 1024px)')
+    expect(bareIndex).toBeGreaterThanOrEqual(0)
+    expect(mdIndex).toBeGreaterThan(bareIndex)
+    expect(lgIndex).toBeGreaterThan(mdIndex)
+    expect(result.registryCss.match(/@media\b/g)).toHaveLength(2)
+  })
 })

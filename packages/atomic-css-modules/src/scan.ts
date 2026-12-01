@@ -64,6 +64,9 @@ function ineligibleRuleInfo(context: RuleVisitContext): ScanRuleInfo {
   }
 }
 
+const SHEET_INSPECT_PATTERN =
+  /@(?:-[a-z]+-)?keyframes\b|@(?:counter-style|custom-media|property|layer|import)\b/i
+
 function collectAtoms(
   block: DeclarationBlock | undefined,
   context: RuleVisitContext,
@@ -73,8 +76,7 @@ function collectAtoms(
   debugNames: boolean,
   names: LocalNames,
   skips: AtomizationSkip[],
-  filePath: string,
-  selectorLabel: string
+  filePath: string
 ): {
   atomKeys: string[]
   atomHashes: string[]
@@ -108,7 +110,7 @@ function collectAtoms(
         localReferenceSkipped = true
         skips.push({
           filePath,
-          selector: selectorLabel,
+          selector: printSelectorList([classification.strippedSelector]),
           reason: 'local-reference',
         })
       }
@@ -202,7 +204,6 @@ function scanStyleLikeRule(
         continue
       }
       anyEligible = true
-      const selectorLabel = printSelectorList([classification.strippedSelector])
       const collected = collectAtoms(
         rule.value.declarations,
         context,
@@ -212,8 +213,7 @@ function scanStyleLikeRule(
         debugNames,
         names,
         skips,
-        file.filePath,
-        selectorLabel
+        file.filePath
       )
       rules.push({
         eligible: true,
@@ -266,7 +266,6 @@ function scanStyleLikeRule(
   }
 
   for (const classification of classifications) {
-    const selectorLabel = printSelectorList([classification.strippedSelector])
     const collected = collectAtoms(
       rule.value.declarations,
       context,
@@ -276,8 +275,7 @@ function scanStyleLikeRule(
       debugNames,
       names,
       skips,
-      file.filePath,
-      selectorLabel
+      file.filePath
     )
     rules.push({
       eligible: true,
@@ -320,18 +318,24 @@ function scanFile(
   let definitions: ScanFileResult['definitions'] = []
   let importedFiles: string[] = []
 
+  const needsSheetInspect = SHEET_INSPECT_PATTERN.test(file.code)
+
   try {
     transform({
       filename: file.filePath,
       code: Buffer.from(file.code, 'utf8'),
       ...userStylesheetOptions(options.customAtRules),
       visitor: {
-        StyleSheet(sheet) {
-          const info = inspectSheet(sheet.rules, file.filePath, options)
-          names = info.names
-          definitions = info.definitions
-          importedFiles = info.importedFiles
-        },
+        ...(needsSheetInspect
+          ? {
+              StyleSheet(sheet) {
+                const info = inspectSheet(sheet.rules, file.filePath, options)
+                names = info.names
+                definitions = info.definitions
+                importedFiles = info.importedFiles
+              },
+            }
+          : {}),
         Rule(rule) {
           const context = tracker.enter(rule)
           if (!context) return
@@ -382,6 +386,8 @@ export function scanFiles(
       return failedScan(file.filePath, errorMessage(error))
     }
   })
-  pruneUnreferencedAtoms(atoms, scannedFiles)
+  if ((options.conflicts ?? 'allow') === 'skip') {
+    pruneUnreferencedAtoms(atoms, scannedFiles)
+  }
   return { atoms, files: scannedFiles, skips }
 }

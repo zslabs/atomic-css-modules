@@ -3,13 +3,16 @@
  * (`color: red`), one unique declaration (`font-size: Npx`), and one
  * skipped combinator. Times are wall-clock on this machine.
  */
+import path from 'node:path'
 import { describe, it } from 'vitest'
 import { FileScanCache } from '../src/file-scan-cache.js'
+import { createAtomicPluginState } from '../src/plugin-state.js'
 import { processCssModules } from '../src/process.js'
 import type { SourceFile } from '../src/types.js'
 
 const SIZES = [10, 100, 1000] as const
 const RUNS = 3
+const STREAM_ROOT = '/virtual-bench'
 
 function makeFiles(count: number): SourceFile[] {
   const files: SourceFile[] = []
@@ -65,6 +68,21 @@ function timeCacheUpdateOne(files: SourceFile[]): number {
   })
 }
 
+async function timeStreamingRewrite(files: SourceFile[]): Promise<number> {
+  const rooted = files.map((file) => ({
+    filePath: path.join(STREAM_ROOT, file.filePath),
+    code: file.code,
+  }))
+  const start = performance.now()
+  const state = createAtomicPluginState()
+  state.configure({ root: STREAM_ROOT, debugNames: false, sourceMap: false })
+  for (const file of rooted) {
+    await state.rewriteCssModule(file.filePath, file.code, true)
+  }
+  void state.registryCss
+  return performance.now() - start
+}
+
 function formatMs(value: number): string {
   if (value < 1) return `${value.toFixed(2)}ms`
   return `${Math.round(value)}ms`
@@ -74,9 +92,10 @@ function pad(value: string, width: number): string {
   return value.padEnd(width)
 }
 
-function main(): void {
+async function main(): Promise<void> {
   makeFiles(10)
   timeProcess(makeFiles(10))
+  await timeStreamingRewrite(makeFiles(10))
 
   const rows: {
     files: number
@@ -85,6 +104,7 @@ function main(): void {
     process: number
     populate: number
     updateOne: number
+    streaming: number
   }[] = []
 
   for (const size of SIZES) {
@@ -99,6 +119,10 @@ function main(): void {
     const updateTimes = Array.from({ length: RUNS }, () =>
       timeCacheUpdateOne(files)
     )
+    const streamingTimes: number[] = []
+    for (let run = 0; run < RUNS; run++) {
+      streamingTimes.push(await timeStreamingRewrite(files))
+    }
     rows.push({
       files: size,
       atoms: sample.report.atoms,
@@ -106,6 +130,7 @@ function main(): void {
       process: median(processTimes),
       populate: median(populateTimes),
       updateOne: median(updateTimes),
+      streaming: median(streamingTimes),
     })
   }
 
@@ -116,6 +141,7 @@ function main(): void {
     'processCssModules',
     'cache populate',
     'cache update 1',
+    'streaming rewrite',
   ]
   const body = rows.map((row) => [
     String(row.files),
@@ -124,6 +150,7 @@ function main(): void {
     formatMs(row.process),
     formatMs(row.populate),
     formatMs(row.updateOne),
+    formatMs(row.streaming),
   ])
   const widths = headers.map((header, index) =>
     Math.max(header.length, ...body.map((row) => (row[index] ?? '').length))
@@ -141,7 +168,7 @@ function main(): void {
 }
 
 describe('atomization bench', () => {
-  it('prints timings for 10, 100, and 1000 files', () => {
-    main()
+  it('prints timings for 10, 100, and 1000 files', async () => {
+    await main()
   })
 })

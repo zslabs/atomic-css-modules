@@ -7,7 +7,6 @@
  * atom names in memory without serializing the full registry CSS $N$ times.
  */
 import { ensureUniqueAtomNames, syncScanAtomHashes } from './atoms.js'
-import { pruneUnreferencedAtoms } from './override-conflicts.js'
 import { buildRegistryCss } from './registry.js'
 import { summarizeAtomization } from './report.js'
 import { scanFiles, type ScanOptions } from './scan.js'
@@ -33,7 +32,10 @@ export interface FileScanCacheOptions {
 interface CachedFile {
   contentHash: string
   code: string
+  baseScan: ScanFileResult
+  baseHashesKey: string
   scan: ScanFileResult
+  hashesKey: string
   atoms: Map<string, Atom>
   skips: AtomizationSkip[]
 }
@@ -109,10 +111,14 @@ export class FileScanCache {
     const scan = scanned.files[0]
     if (!scan) throw new Error(`scan produced no result for ${file.filePath}`)
 
+    const baseHashesKey = joinedHashes(scan)
     this.entries.set(file.filePath, {
       contentHash: hash,
       code: file.code,
+      baseScan: scan,
+      baseHashesKey,
       scan,
+      hashesKey: baseHashesKey,
       atoms: scanned.atoms,
       skips: scanned.skips,
     })
@@ -121,10 +127,19 @@ export class FileScanCache {
   }
 
   noteFailure(filePath: string, code: string, message: string): void {
+    const failed: ScanFileResult = {
+      filePath,
+      rules: [],
+      definitions: [],
+      failure: message,
+    }
     this.entries.set(filePath, {
       contentHash: contentHash(`${code}\0${message}`),
       code,
-      scan: { filePath, rules: [], definitions: [], failure: message },
+      baseScan: failed,
+      baseHashesKey: '',
+      scan: failed,
+      hashesKey: '',
       atoms: new Map(),
       skips: [],
     })
@@ -201,56 +216,53 @@ export class FileScanCache {
     if (!this.dirty && this.snapshotted) return
 
     const files: SourceFile[] = []
-    const scanFilesResult: ScanFileResult[] = []
     const atoms = new Map<string, Atom>()
     const skips: AtomizationSkip[] = []
 
     const entries = [...this.entries.values()].sort((left, right) =>
-      left.scan.filePath.localeCompare(right.scan.filePath)
+      compareStrings(left.baseScan.filePath, right.baseScan.filePath)
     )
 
     for (const entry of entries) {
-      files.push({ filePath: entry.scan.filePath, code: entry.code })
-      scanFilesResult.push({
-        filePath: entry.scan.filePath,
-        definitions: [...entry.scan.definitions],
-        ...(entry.scan.importedFiles
-          ? { importedFiles: [...entry.scan.importedFiles] }
-          : {}),
-        ...(entry.scan.failure ? { failure: entry.scan.failure } : {}),
-        rules: entry.scan.rules.map((rule) => ({
-          ...rule,
-          atomKeys: [...rule.atomKeys],
-          atomHashes: [...rule.atomHashes],
-          decisions: rule.decisions.map((decision) => ({ ...decision })),
-        })),
-      })
+      files.push({ filePath: entry.baseScan.filePath, code: entry.code })
       for (const [key, atom] of entry.atoms) {
         if (!atoms.has(key)) atoms.set(key, cloneAtom(atom))
       }
       skips.push(...entry.skips)
     }
 
-    pruneUnreferencedAtoms(atoms, scanFilesResult)
-    ensureUniqueAtomNames(atoms)
-    syncScanAtomHashes(scanFilesResult, atoms)
+    const anyRemapped = ensureUniqueAtomNames(atoms)
+    let scanFilesResult: ScanFileResult[]
 
-    // Write back only onto entries whose composed hashes actually changed so
-    // unchanged sibling scan references stay referentially stable.
-    for (const [index, entry] of entries.entries()) {
-      const remapped = scanFilesResult[index]
-      if (!remapped) continue
-      if (joinedHashes(entry.scan) !== joinedHashes(remapped)) {
-        entry.scan = remapped
+    if (anyRemapped) {
+      scanFilesResult = entries.map((entry) => cloneScanFile(entry.baseScan))
+      syncScanAtomHashes(scanFilesResult, atoms)
+      for (const [index, entry] of entries.entries()) {
+        const remapped = scanFilesResult[index]
+        if (!remapped) continue
+        const nextKey = joinedHashes(remapped)
+        if (entry.hashesKey !== nextKey) {
+          entry.scan = remapped
+          entry.hashesKey = nextKey
+        }
+      }
+    } else {
+      scanFilesResult = []
+      for (const entry of entries) {
+        if (entry.scan !== entry.baseScan) {
+          entry.scan = entry.baseScan
+          entry.hashesKey = entry.baseHashesKey
+        }
+        scanFilesResult.push(entry.scan)
       }
     }
 
     if (this.snapshotted) {
-      for (const scanFile of scanFilesResult) {
-        const previous = this.previousHashes.get(scanFile.filePath)
-        if (previous === undefined) continue
-        if (previous !== joinedHashes(scanFile)) {
-          this.pendingRemappedFiles.add(scanFile.filePath)
+      for (const entry of entries) {
+        const filePath = entry.scan.filePath
+        const previous = this.previousHashes.get(filePath)
+        if (previous !== undefined && previous !== entry.hashesKey) {
+          this.pendingRemappedFiles.add(filePath)
         }
       }
     }
@@ -262,10 +274,7 @@ export class FileScanCache {
     this.materializedSources = files
     this.materializedSkips = skips
     this.previousHashes = new Map(
-      scanFilesResult.map((scanFile) => [
-        scanFile.filePath,
-        joinedHashes(scanFile),
-      ])
+      entries.map((entry) => [entry.scan.filePath, entry.hashesKey])
     )
   }
 
@@ -352,6 +361,27 @@ export class FileScanCache {
       customAtRules: this.options.customAtRules,
       strict: this.options.strict,
     }
+  }
+}
+
+function compareStrings(left: string, right: string): number {
+  if (left < right) return -1
+  if (left > right) return 1
+  return 0
+}
+
+function cloneScanFile(scan: ScanFileResult): ScanFileResult {
+  return {
+    filePath: scan.filePath,
+    definitions: [...scan.definitions],
+    ...(scan.importedFiles ? { importedFiles: [...scan.importedFiles] } : {}),
+    ...(scan.failure ? { failure: scan.failure } : {}),
+    rules: scan.rules.map((rule) => ({
+      ...rule,
+      atomKeys: [...rule.atomKeys],
+      atomHashes: [...rule.atomHashes],
+      decisions: rule.decisions.map((decision) => ({ ...decision })),
+    })),
   }
 }
 

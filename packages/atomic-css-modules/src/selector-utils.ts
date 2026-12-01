@@ -188,8 +188,16 @@ export function parseSelectorList(selector: string): SelectorList {
   return selectors
 }
 
+const SIMPLE_CLASS_NAME = /^[a-zA-Z_-][a-zA-Z0-9_-]*$/
+
 export function printSelectorList(selectors: SelectorList): string {
   if (selectors.length === 0) return ''
+  if (selectors.length === 1 && selectors[0]?.length === 1) {
+    const only = selectors[0][0]
+    if (only?.type === 'class' && SIMPLE_CLASS_NAME.test(only.name)) {
+      return `.${only.name}`
+    }
+  }
   const result = transform({
     filename: 'selector.css',
     code: Buffer.from('._{color:red}'),

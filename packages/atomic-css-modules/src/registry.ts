@@ -15,26 +15,51 @@ export interface RegistryBuildOptions {
   definitions?: readonly Rule[]
 }
 
+const CONDITION_COLLATOR = new Intl.Collator('en', { numeric: true })
+
+function compareCodeUnits(left: string, right: string): number {
+  if (left < right) return -1
+  if (left > right) return 1
+  return 0
+}
+
 /**
- * Stable, strictly transitive registry emission order: shorthands before their
+ * Stable, strictly transitive registry emission order: bare atoms before
+ * conditioned (`@media` / `@container` / `@supports`) atoms so responsive
+ * overrides always follow base rules of equal specificity and share a single
+ * at-rule wrapper; within each condition, shorthands precede their
  * sub-shorthands and longhands (via {@link propertyCascadeRank}), then by
- * property name, then by atom key fingerprint. Equal-specificity atoms resolve
- * by this stylesheet order when multiple classes land on one element.
+ * property name, then by atom key fingerprint.
  */
 export function sortAtomsForRegistry(atoms: readonly Atom[]): Atom[] {
-  return [...atoms].sort((left, right) => {
-    const byFamily = propertyFamilyKey(left.key.property).localeCompare(
-      propertyFamilyKey(right.key.property)
-    )
+  const decorated = atoms.map((atom) => ({
+    atom,
+    conditionKey:
+      atom.key.condition.length === 0 ? '' : JSON.stringify(atom.key.condition),
+    familyKey: propertyFamilyKey(atom.key.property),
+    rank: propertyCascadeRank(atom.key.property),
+  }))
+
+  decorated.sort((left, right) => {
+    const leftBare = left.conditionKey === ''
+    const rightBare = right.conditionKey === ''
+    if (leftBare !== rightBare) return leftBare ? -1 : 1
+    if (!leftBare && left.conditionKey !== right.conditionKey) {
+      return CONDITION_COLLATOR.compare(left.conditionKey, right.conditionKey)
+    }
+    const byFamily = compareCodeUnits(left.familyKey, right.familyKey)
     if (byFamily !== 0) return byFamily
-    const rankDiff =
-      propertyCascadeRank(right.key.property) -
-      propertyCascadeRank(left.key.property)
+    const rankDiff = right.rank - left.rank
     if (rankDiff !== 0) return rankDiff
-    const byProperty = left.key.property.localeCompare(right.key.property)
+    const byProperty = compareCodeUnits(
+      left.atom.key.property,
+      right.atom.key.property
+    )
     if (byProperty !== 0) return byProperty
-    return left.keyString.localeCompare(right.keyString)
+    return compareCodeUnits(left.atom.keyString, right.atom.keyString)
   })
+
+  return decorated.map((item) => item.atom)
 }
 
 function atomSelector(atom: Atom): StyleRule['selectors'][number] {
