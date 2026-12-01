@@ -2,6 +2,7 @@ import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
+import { findMatchingFiles } from '../src/plugin-state.js'
 import {
   ATOMIC_REGISTRY_ID,
   RESOLVED_ATOMIC_REGISTRY_ID,
@@ -112,6 +113,29 @@ describe('vite plugin atomization report', () => {
 
     expect(messages).toHaveLength(1)
     expect(messages[0]).toMatch(/^atomic-css-modules: 1 atom, 1 skipped rule/)
+  })
+
+  it('matches the same files via the Node 20 recursive readdir fallback while pruning node_modules', async () => {
+    const dir = await mkdtemp(path.join(tmpdir(), 'atomic-glob-fallback-'))
+    temps.push(dir)
+    const nested = path.join(dir, 'src', 'ui')
+    const vendor = path.join(dir, 'node_modules', 'pkg')
+    await (await import('node:fs/promises')).mkdir(nested, { recursive: true })
+    await (await import('node:fs/promises')).mkdir(vendor, { recursive: true })
+    const kept = path.join(nested, 'btn.module.css')
+    await writeFile(kept, '.a { color: red; }\n')
+    await writeFile(
+      path.join(vendor, 'ignored.module.css'),
+      '.b { color: blue; }\n'
+    )
+
+    const fallbackMatches = await findMatchingFiles(
+      dir,
+      ['**/*.module.css'],
+      ['**/node_modules/**'],
+      true
+    )
+    expect(fallbackMatches).toEqual([kept])
   })
 })
 

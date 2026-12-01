@@ -103,7 +103,7 @@ body {
 | `debugNames`    | `true` in dev, `false` in build | Readable atoms (`color-red-a1b2c3`) vs short hashes                                                         |
 | `report`        | `"summary"`                     | `"verbose"` lists each skipped selector; failures are always listed                                         |
 | `preprocess`    | —                               | `(code, filePath) => string \| Promise<string>` before scan and uncompiled rewrite                          |
-| `conflicts`     | `"skip"`                        | Same-file property overrides: `"skip"` keeps both local, `"error"` fails the build, `"allow"` hoists both   |
+| `conflicts`     | `"allow"`                       | Same-file property overrides: `"allow"` hoists both, `"skip"` keeps both local, `"error"` fails the build   |
 | `customAtRules` | —                               | Block-bodied custom at-rules passed to lightningcss; statement at-rules stay unknown to preserve semicolons |
 | `strict`        | `false`                         | Leave broken files unchanged and report them; `true` fails the build                                        |
 
@@ -163,7 +163,7 @@ The first build logs atom count, skip reasons, and source vs registry bytes.
 
 - Only selectors that CSS Modules can `composes` are atomized (see the guide).
 - Shorthand + longhand in the same rule skip those properties for that rule.
-- Same-file rules that set overlapping properties to different values stay local by default (`conflicts: "skip"`). Cross-file conflicts are not detected; avoid stacking atomized classes from separate files to override the same property.
+- Stick to CSS Modules local classes rather than stacking atomized classes to override the same property. For legacy codebases where multiple classes in one file override the same property on one element, set `conflicts: "skip"` (or `"error"`). Cross-file conflicts are not detected.
 - `@keyframes` and `@counter-style` names defined in a module stay local so CSS Modules scoping does not desync from the global registry.
 - `@custom-media`, `@property`, and `@layer` order statements from scanned modules (and their relative `@import`s) are copied into the registry.
 - On small sheets, gzip/brotli often erase the atomic class win (many one-declaration rules compress worse than fewer larger ones). The payoff shows up when UI grows against a shared token surface: Modules CSS scales with components, the atom set scales with the design system.

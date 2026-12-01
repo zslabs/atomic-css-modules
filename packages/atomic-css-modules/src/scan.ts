@@ -91,6 +91,7 @@ function collectAtoms(
   const atomKeys: string[] = []
   const atomHashes: string[] = []
   const decisions: DeclDecision[] = []
+  let localReferenceSkipped = false
   for (const { declaration, important } of flatDeclarations) {
     if (isComposesDeclaration(declaration)) {
       decisions.push({ action: 'composes' })
@@ -103,11 +104,14 @@ function collectAtoms(
     }
     if (referencesLocalName(declaration, names)) {
       decisions.push({ action: 'keep', important })
-      skips.push({
-        filePath,
-        selector: selectorLabel,
-        reason: 'local-reference',
-      })
+      if (!localReferenceSkipped) {
+        localReferenceSkipped = true
+        skips.push({
+          filePath,
+          selector: selectorLabel,
+          reason: 'local-reference',
+        })
+      }
       continue
     }
 
@@ -359,7 +363,7 @@ function scanFile(
     definitions,
     ...(importedFiles.length > 0 ? { importedFiles } : {}),
   }
-  applyOverrideConflicts(scanned, atoms, skips, options.conflicts ?? 'skip')
+  applyOverrideConflicts(scanned, atoms, skips, options.conflicts ?? 'allow')
   return scanned
 }
 

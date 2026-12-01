@@ -34,7 +34,7 @@ webpack 5 and Rspack are supported through `AtomicCssModulesWebpackPlugin` from 
 | `debugNames`    | `true` in dev, `false` in build | Readable atoms (`color-red-a1b2c3`) vs short hashes              |
 | `report`        | `"summary"`                     | `"verbose"` lists each skipped selector                          |
 | `preprocess`    | —                               | `(code, filePath) => code` before scan/atomize                   |
-| `conflicts`     | `"skip"`                        | Same-file overrides (`"skip"`, `"error"`, or `"allow"`)          |
+| `conflicts`     | `"allow"`                       | Same-file overrides (`"allow"`, `"skip"`, or `"error"`)          |
 | `customAtRules` | —                               | Block-bodied custom at-rules passed through to lightningcss      |
 | `strict`        | `false`                         | Fail build on per-file CSS errors instead of reporting           |
 

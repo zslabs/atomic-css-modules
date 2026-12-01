@@ -574,7 +574,7 @@ function computeCacheKey(
         version: packageVersion(),
         include: options.include ?? null,
         exclude: options.exclude ?? null,
-        conflicts: options.conflicts ?? 'skip',
+        conflicts: options.conflicts ?? 'allow',
         customAtRules: options.customAtRules ?? null,
         strict: options.strict === true,
         debugNames: debugNames ?? null,

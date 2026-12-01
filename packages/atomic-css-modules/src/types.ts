@@ -165,9 +165,9 @@ export interface ProcessOptions {
   /**
    * What to do when two rules in one file set overlapping properties to
    * different values under the same pseudo/at-rule condition.
-   * - `"skip"` (default): leave conflicting declarations on the local classes
+   * - `"allow"` (default): atomize both and let registry order decide
+   * - `"skip"`: leave conflicting declarations on the local classes
    * - `"error"`: throw {@link OverrideConflictError}
-   * - `"allow"`: atomize both and let registry order decide
    */
   conflicts?: ConflictMode
   /**

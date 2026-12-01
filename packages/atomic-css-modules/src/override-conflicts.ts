@@ -62,6 +62,7 @@ export function applyOverrideConflicts(
   if (conflicted.size === 0) return
   if (mode === 'error') throw new OverrideConflictError(described)
 
+  const skippedRules = new Set<number>()
   for (const index of conflicted) {
     const candidate = candidates[index]
     const rule = file.rules[candidate?.ruleIndex ?? -1]
@@ -70,11 +71,14 @@ export function applyOverrideConflicts(
       action: 'keep',
       important: candidate.atom.key.important,
     }
-    skips.push({
-      filePath: file.filePath,
-      selector: candidate.selectorLabel,
-      reason: 'override-conflict',
-    })
+    if (!skippedRules.has(candidate.ruleIndex)) {
+      skippedRules.add(candidate.ruleIndex)
+      skips.push({
+        filePath: file.filePath,
+        selector: candidate.selectorLabel,
+        reason: 'override-conflict',
+      })
+    }
   }
   for (const rule of file.rules) rebuildAtomLists(rule, atoms)
 }

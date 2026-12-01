@@ -31,7 +31,7 @@ The shared registry is emitted in a strictly transitive order:
 
 Adjacent atoms that share an identical at-rule condition (`@media`, `@layer`, `@container`, `@supports`) are grouped into a single wrapper rule without reordering.
 
-Equal-specificity atoms win by that stylesheet order. Changing `composes` name order or the HTML `class` attribute does not change which atom wins. Two rules in the same file that set overlapping properties to different values stay local by default (`conflicts: "skip"`). Cross-file clashes are not detected; `conflicts: "allow"` hoists same-file clashes too and lets registry order decide.
+Equal-specificity atoms win by that stylesheet order. Changing `composes` name order or the HTML `class` attribute does not change which atom wins. If two local classes in the same file are stacked on one element to override a property, set `conflicts: "skip"` (or use `/* atomic: skip */`) to keep conflicting declarations local; cross-file clashes are not detected.
 
 ## Size and compression
 

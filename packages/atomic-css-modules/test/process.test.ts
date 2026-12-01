@@ -948,28 +948,42 @@ describe('duplicate same-selector rules', () => {
 })
 
 describe('same-file override conflicts', () => {
-  it('keeps both classes local when they set the same property differently', () => {
+  it('atomizes different-element classes in the same file by default (conflicts: allow)', () => {
+    const result = processCssModules(
+      [
+        {
+          filePath: 'hero.module.css',
+          code: '.wrapper { position: relative; border-radius: 12px; } .badge { position: absolute; border-radius: 9999px; }',
+        },
+      ],
+      { registryImportPath }
+    )
+    expect(result.report.atoms).toBe(4)
+    expect(result.report.skippedRules).toBe(0)
+  })
+
+  it('keeps both classes local when conflicts is skip and counts once per rule', () => {
     const result = processCssModules(
       [
         {
           filePath: 'icon.module.css',
-          code: '.icon { min-width: 16px; } .iconSmall { min-width: 12px; color: red; } .other { color: red; }',
+          code: '.icon { min-width: 16px; height: 16px; } .iconSmall { min-width: 12px; height: 12px; color: red; } .other { color: red; }',
         },
       ],
-      { registryImportPath }
+      { registryImportPath, conflicts: 'skip' }
     )
     const file = result.files[0]
     if (!file) throw new Error('expected one rewritten file')
     expect(file.code).toMatch(/\.icon\s*\{[^}]*min-width:\s*16px/)
     expect(file.code).toMatch(/min-width:\s*12px/)
-    expect(result.registryCss).not.toMatch(/min-width/)
+    expect(result.registryCss).not.toMatch(/min-width|height/)
     expect(result.registryCss).toMatch(/color:\s*(red|#f00)/)
     expect(
       result.report.skips.filter((skip) => skip.reason === 'override-conflict')
     ).toHaveLength(2)
   })
 
-  it('keeps shorthand and longhand overlap local across classes', () => {
+  it('keeps shorthand and longhand overlap local across classes when conflicts is skip', () => {
     const result = processCssModules(
       [
         {
@@ -977,7 +991,7 @@ describe('same-file override conflicts', () => {
           code: '.a { margin: 0; } .b { margin-left: 4px; }',
         },
       ],
-      { registryImportPath }
+      { registryImportPath, conflicts: 'skip' }
     )
     const file = result.files[0]
     if (!file) throw new Error('expected one rewritten file')
@@ -1029,7 +1043,7 @@ describe('local names', () => {
     expect(result.registryCss).toMatch(/color:\s*(red|#f00)/)
     expect(
       result.report.skips.filter((skip) => skip.reason === 'local-reference')
-    ).toHaveLength(2)
+    ).toHaveLength(1)
   })
 })
 

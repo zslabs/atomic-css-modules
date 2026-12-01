@@ -1,9 +1,15 @@
 import { execFileSync } from 'node:child_process'
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { createRequire } from 'node:module'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { describe, expect, it } from 'vitest'
 
+const require = createRequire(import.meta.url)
+const tscBin = path.join(
+  path.dirname(require.resolve('typescript/package.json')),
+  'bin/tsc'
+)
 const pkgRoot = fileURLToPath(new URL('..', import.meta.url))
 
 describe('commonjs exports', () => {
@@ -98,7 +104,7 @@ describe('commonjs exports', () => {
         })
       )
       expect(() =>
-        execFileSync('npx', ['tsc', '-p', tsconfig], {
+        execFileSync(process.execPath, [tscBin, '-p', tsconfig], {
           cwd: pkgRoot,
           stdio: 'pipe',
         })

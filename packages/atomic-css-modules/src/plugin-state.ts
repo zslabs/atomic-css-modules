@@ -43,7 +43,7 @@ export interface AtomicCssModulesPluginOptions {
    */
   preprocess?: (code: string, filePath: string) => string | Promise<string>
   /**
-   * Same-file override conflict handling (`"skip"` default, `"error"`, or `"allow"`).
+   * Same-file override conflict handling (`"allow"` default, `"skip"`, or `"error"`).
    */
   conflicts?: ConflictMode
   /**
@@ -110,10 +110,67 @@ export function toPosixPath(filePath: string): string {
   return filePath.replaceAll('\\', '/')
 }
 
+const matchGlobFn = path.posix.matchesGlob ?? path.matchesGlob
+
 function matchesAny(posixPath: string, patterns: readonly string[]): boolean {
   return patterns.some((pattern) =>
-    path.posix.matchesGlob(posixPath, toPosixPath(pattern))
+    matchGlobFn(posixPath, toPosixPath(pattern))
   )
+}
+
+export async function findMatchingFiles(
+  root: string,
+  includePatterns: readonly string[],
+  excludePatterns: readonly string[],
+  forceFallback = false
+): Promise<string[]> {
+  if (!forceFallback && typeof fs.glob === 'function') {
+    const matches = fs.glob([...includePatterns], {
+      cwd: root,
+      exclude: [...excludePatterns],
+    })
+    const filePaths: string[] = []
+    for await (const match of matches) filePaths.push(path.resolve(root, match))
+    return filePaths
+  }
+
+  // Node 20 fallback (`fs.promises.glob` arrived in Node 22.0.0).
+  const found: string[] = []
+  async function walk(dir: string): Promise<void> {
+    let entries
+    try {
+      entries = await fs.readdir(dir, { withFileTypes: true })
+    } catch (error) {
+      if (isEnoent(error)) return
+      throw error
+    }
+    await Promise.all(
+      entries.map(async (entry) => {
+        const fullPath = path.join(dir, entry.name)
+        const relPosix = toPosixPath(path.relative(root, fullPath))
+        if (entry.isDirectory()) {
+          if (
+            entry.name === '.git' ||
+            matchesAny(relPosix, excludePatterns) ||
+            matchesAny(`${relPosix}/x`, excludePatterns)
+          ) {
+            return
+          }
+          await walk(fullPath)
+          return
+        }
+        if (!entry.isFile()) return
+        if (
+          matchesAny(relPosix, includePatterns) &&
+          !matchesAny(relPosix, excludePatterns)
+        ) {
+          found.push(fullPath)
+        }
+      })
+    )
+  }
+  await walk(root)
+  return found
 }
 
 /**
@@ -154,10 +211,12 @@ export function needsRegistryImport(
   registryId: string,
   suffixes: readonly string[] = ['.module.css']
 ): boolean {
+  const normalizedRegistryId = toPosixPath(registryId)
   return (
     isJsModule(filePath) &&
     suffixes.some((suffix) => code.includes(suffix)) &&
-    !code.includes(registryId)
+    !code.includes(registryId) &&
+    !code.includes(normalizedRegistryId)
   )
 }
 
@@ -165,7 +224,7 @@ export function prependRegistryImport(
   code: string,
   registryId: string
 ): string {
-  return `import ${JSON.stringify(registryId)}\n${code}`
+  return `import ${JSON.stringify(toPosixPath(registryId))}\n${code}`
 }
 
 function isEnoent(error: unknown): boolean {
@@ -262,12 +321,11 @@ export function createAtomicPluginState(
   }
 
   async function runSyncFromDisk(): Promise<AtomizationReport> {
-    const matches = fs.glob(includePatterns, {
-      cwd: root,
-      exclude: excludePatterns,
-    })
-    const filePaths: string[] = []
-    for await (const match of matches) filePaths.push(path.resolve(root, match))
+    const filePaths = await findMatchingFiles(
+      root,
+      includePatterns,
+      excludePatterns
+    )
     filePaths.sort((left, right) => left.localeCompare(right))
     cache.retain(filePaths)
     activeSubsetRegistry = undefined

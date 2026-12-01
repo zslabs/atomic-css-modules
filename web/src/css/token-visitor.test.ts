@@ -196,4 +196,16 @@ describe('applyTokenVisitor', () => {
     expect(css).not.toContain('@token-text')
     expect(css).not.toContain('token(')
   })
+
+  it('preserves /* atomic: skip */ comments before and inside rules', () => {
+    const css = applyTokenVisitor(
+      tokens,
+      [
+        '/* atomic: skip */',
+        "[data-squiggle] { color: token('color.danger.9'); }",
+        ".legacy { /* atomic: skip */ margin: 0; margin-left: token('spacing.1'); }",
+      ].join('\n')
+    )
+    expect(css.match(/\/\*\s*atomic:\s*skip\s*\*\//g)).toHaveLength(2)
+  })
 })

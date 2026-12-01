@@ -348,7 +348,7 @@ export class FileScanCache {
   private scanOptions(): ScanOptions {
     return {
       debugNames: this.debugNames,
-      conflicts: this.options.conflicts ?? 'skip',
+      conflicts: this.options.conflicts ?? 'allow',
       customAtRules: this.options.customAtRules,
       strict: this.options.strict,
     }
