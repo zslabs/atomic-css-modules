@@ -182,7 +182,7 @@ function startWatching(compiler: CompilerLike): Watcher {
     reject: (error: unknown) => void
   }> = []
   const watchOptions = {
-    aggregateTimeout: 20,
+    aggregateTimeout: 60,
     poll: 50,
     ignored: /node_modules/,
   }
@@ -385,24 +385,28 @@ describe.each(bundlers)('$name plugin', (bundler) => {
       expect(edited).toMatch(/padding:\s*9px/)
       expect(edited).not.toMatch(/padding:\s*4px/)
 
-      await writeFile(
-        path.join(dir, 'src', 'c.module.css'),
-        '.extra { font-size: 20px; }\n'
-      )
-      await writeFile(
-        path.join(dir, 'src', 'index.js'),
-        `${SHARED_FIXTURE['index.js']}import c from "./c.module.css"\nexport const extra = c.extra\n`
-      )
+      await Promise.all([
+        writeFile(
+          path.join(dir, 'src', 'c.module.css'),
+          '.extra { font-size: 20px; }\n'
+        ),
+        writeFile(
+          path.join(dir, 'src', 'index.js'),
+          `${SHARED_FIXTURE['index.js']}import c from "./c.module.css"\nexport const extra = c.extra\n`
+        ),
+      ])
       await watcher.nextBuild()
       expect(await readOutput(dir, 'main.css')).toMatch(
         /\.font-size-20px-[a-z0-9]+/
       )
 
-      await writeFile(
-        path.join(dir, 'src', 'index.js'),
-        SHARED_FIXTURE['index.js']
-      )
-      await rm(path.join(dir, 'src', 'c.module.css'))
+      await Promise.all([
+        writeFile(
+          path.join(dir, 'src', 'index.js'),
+          SHARED_FIXTURE['index.js']
+        ),
+        rm(path.join(dir, 'src', 'c.module.css')),
+      ])
       await watcher.nextBuild()
       expect(await readOutput(dir, 'main.css')).not.toMatch(/font-size/)
     } finally {
