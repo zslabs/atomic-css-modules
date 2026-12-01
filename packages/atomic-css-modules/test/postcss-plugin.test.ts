@@ -209,4 +209,40 @@ describe('atomicCssModulesPostcss', () => {
     info.mockRestore()
     expect(summaries).toHaveLength(1)
   })
+
+  it('preserves AST mutations made by earlier PostCSS plugins', async () => {
+    const dir = await project()
+    const cssPath = path.join(dir, 'button.module.css')
+    const globalsPath = path.join(dir, 'globals.css')
+    const rawSource = '.button { color: TOKEN_GREEN; }\n'
+    await writeFile(cssPath, rawSource)
+    await writeFile(globalsPath, '@atomic-css-modules;\n')
+
+    const expandTokens = {
+      postcssPlugin: 'expand-tokens',
+      Declaration(decl: { value: string }) {
+        if (decl.value === 'TOKEN_GREEN') decl.value = 'green'
+      },
+    }
+    const plugin = atomicCssModulesPostcss({
+      include: ['**/*.module.css'],
+      root: dir,
+      debugNames: true,
+      preprocess: (code) => code.replaceAll('TOKEN_GREEN', 'green'),
+    })
+
+    const moduleResult = await postcss([expandTokens, plugin]).process(
+      rawSource,
+      { from: cssPath }
+    )
+    const globalsResult = await postcss([plugin]).process(
+      '@atomic-css-modules;\n',
+      { from: globalsPath }
+    )
+
+    expect(moduleResult.css).toMatch(
+      /composes:\s*color-008000-[a-z0-9]+|composes:\s*color-green-[a-z0-9]+/
+    )
+    expect(globalsResult.css).toMatch(/color:\s*(green|#008000)/)
+  })
 })

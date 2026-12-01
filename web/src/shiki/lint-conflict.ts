@@ -25,7 +25,8 @@ export function transformerLintConflict(): ShikiTransformer {
       const raw = spanText(node)
       const trimmed = raw.trim()
       if (trimmed !== SQUIGGLE_PROPERTY) return
-      const onlyChild = node.children.length === 1 ? node.children[0] : undefined
+      const onlyChild =
+        node.children.length === 1 ? node.children[0] : undefined
       if (onlyChild?.type !== 'text') return
 
       const start = raw.indexOf(trimmed)

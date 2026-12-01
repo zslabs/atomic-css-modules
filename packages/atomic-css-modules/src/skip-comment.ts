@@ -4,7 +4,11 @@
  */
 import type { Location2 } from 'lightningcss'
 
-const SKIP_BODY = /^atomic:\s*skip$/i
+export const SKIP_COMMENT_PATTERN = /^atomic:\s*skip$/i
+
+export function isAtomicSkipCommentText(body: string): boolean {
+  return SKIP_COMMENT_PATTERN.test(body.trim())
+}
 
 function locOffset(code: string, loc: Location2): number {
   let line = 0
@@ -17,7 +21,7 @@ function locOffset(code: string, loc: Location2): number {
 }
 
 function isSkipBody(body: string): boolean {
-  return SKIP_BODY.test(body.trim())
+  return isAtomicSkipCommentText(body)
 }
 
 function commentBefore(code: string, offset: number): string | null {

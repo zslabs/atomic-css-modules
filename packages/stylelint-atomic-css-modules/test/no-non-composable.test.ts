@@ -4,7 +4,11 @@ import plugin, { ruleName } from '../src/index.js'
 
 async function lint(
   code: string,
-  secondary?: { selectors?: boolean; declarations?: boolean }
+  secondary?: {
+    selectors?: boolean
+    declarations?: boolean
+    conflicts?: boolean
+  }
 ) {
   const result = await stylelint.lint({
     code,
@@ -145,5 +149,18 @@ describe('atomic-css-modules/no-non-composable', () => {
   to { opacity: 1; }
 }`)
     ).toEqual([])
+  })
+
+  it('warns on same-file override conflicts when conflicts option is enabled', async () => {
+    expect(
+      await lint('.btn { min-width: 16px; } .btnSm { min-width: 12px; }')
+    ).toEqual([])
+
+    const warnings = await lint(
+      '.btn { min-width: 16px; } .btnSm { min-width: 12px; }',
+      { conflicts: true }
+    )
+    expect(warnings).toHaveLength(2)
+    expect(warnings[0]?.text).toContain('min-width')
   })
 })

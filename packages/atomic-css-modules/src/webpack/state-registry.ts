@@ -1,6 +1,7 @@
 /**
  * Hands plugin state to loaders by id. Lives on `globalThis` because the
- * bundler may load loader files as separate module instances from the plugin.
+ * bundler may load loader files as separate module instances from the plugin
+ * (e.g. when a CommonJS config `require()`s the plugin and loaders run as ESM).
  */
 import type { AtomicPluginState } from '../plugin-state.js'
 
@@ -15,14 +16,21 @@ function states(): Map<string, AtomicPluginState> {
 
 export interface LoaderOptions {
   stateId: string
-  /** False on Rspack, which does not expose the extracted CSS for patching. */
-  cacheRegistry?: boolean
+  /** Included so persistent bundler caches miss when atomization options change. */
+  cacheVersion: string
+  /** True when a preprocessor loader has already compiled this file. */
+  compiled?: boolean
+  /** Placeholder class emitted when Rspack CssExtractRspackPlugin defers registry injection to processAssets. */
+  placeholder?: string
 }
 
-export function registerState(state: AtomicPluginState): LoaderOptions {
-  const stateId = `atomic-css-modules-${states().size}`
+export function registerState(
+  state: AtomicPluginState,
+  stateId: string,
+  cacheVersion: string
+): LoaderOptions {
   states().set(stateId, state)
-  return { stateId }
+  return { stateId, cacheVersion }
 }
 
 export function resolveState(options: LoaderOptions): AtomicPluginState {

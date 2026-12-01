@@ -45,10 +45,11 @@ Both checks default to on. Disable either independently:
 ]
 ```
 
-| Option         | Default | Effect                                                |
-| -------------- | ------- | ----------------------------------------------------- |
-| `selectors`    | `true`  | Warn on selectors the atomizer would skip             |
-| `declarations` | `true`  | Warn on shorthand/longhand conflicts in the same rule |
+| Option         | Default | Effect                                                         |
+| -------------- | ------- | -------------------------------------------------------------- |
+| `selectors`    | `true`  | Warn on selectors the atomizer would skip                      |
+| `declarations` | `true`  | Warn on shorthand/longhand conflicts in the same rule          |
+| `conflicts`    | `false` | Warn when two rules in one file override overlapping longhands |
 
 ### Opt out
 

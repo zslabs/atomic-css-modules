@@ -61,7 +61,11 @@ export default {
 
 On Rspack, use `rspack.CssExtractRspackPlugin` with the same rule, or native CSS with the standard `{ test: /\.css$/, type: 'css/auto' }` rule and `experiments.css: true`.
 
-Keep `css-loader`'s default `modules.auto` (or any setting that only scopes `*.module.css`). The shared registry is a plain `.css` file shipped with the package and must stay global.
+CommonJS configs can `require('@zslabs/atomic-css-modules/webpack')` (the same `require` condition is available on `.`, `./vite`, and `./postcss`).
+
+`.module.less`, `.module.scss`, `.module.sass`, and `.module.styl` work when the bundler already compiles them — set `include` to those globs. The plugin inserts its rewrite loader immediately before `less-loader`, `sass-loader`, or `stylus-loader`, so it atomizes compiled CSS without running the preprocessor twice. Pass `preprocess` only when you also want the initial disk scan to see compiled CSS.
+
+Keep `css-loader`'s default `modules.auto` (or any setting that only scopes your included CSS Module suffixes). The shared registry is a plain `.css` file shipped with the package and must stay global. Each compilation emits a registry containing only atoms from the modules that compilation actually builds, and loader options include `plugin.cacheVersion` so persistent bundler caches invalidate automatically when options change.
 
 ### Next.js
 
@@ -92,13 +96,16 @@ body {
 
 ### Options
 
-| Option       | Default                         | Notes                                                            |
-| ------------ | ------------------------------- | ---------------------------------------------------------------- |
-| `include`    | `**/*.module.css`               | Globs relative to the Vite root, webpack context, or PostCSS cwd |
-| `exclude`    | `**/node_modules/**`            |                                                                  |
-| `debugNames` | `true` in dev, `false` in build | Readable atoms (`color-red-a1b2c3`) vs short hashes              |
-| `report`     | `"summary"`                     | `"verbose"` lists each skipped selector                          |
-| `preprocess` | —                               | `(code, filePath) => code` before scan/atomize                   |
+| Option          | Default                         | Notes                                                                                                       |
+| --------------- | ------------------------------- | ----------------------------------------------------------------------------------------------------------- |
+| `include`       | `**/*.module.css`               | Globs relative to the Vite root, webpack context, or PostCSS cwd (e.g. `**/*.module.less`)                  |
+| `exclude`       | `**/node_modules/**`            |                                                                                                             |
+| `debugNames`    | `true` in dev, `false` in build | Readable atoms (`color-red-a1b2c3`) vs short hashes                                                         |
+| `report`        | `"summary"`                     | `"verbose"` lists each skipped selector; failures are always listed                                         |
+| `preprocess`    | —                               | `(code, filePath) => string \| Promise<string>` before scan and uncompiled rewrite                          |
+| `conflicts`     | `"skip"`                        | Same-file property overrides: `"skip"` keeps both local, `"error"` fails the build, `"allow"` hoists both   |
+| `customAtRules` | —                               | Block-bodied custom at-rules passed to lightningcss; statement at-rules stay unknown to preserve semicolons |
+| `strict`        | `false`                         | Leave broken files unchanged and report them; `true` fails the build                                        |
 
 "Dev" means `vite serve`, webpack/Rspack in `development` mode, or `next dev`. Production watch keeps the short hashes.
 
@@ -156,7 +163,9 @@ The first build logs atom count, skip reasons, and source vs registry bytes.
 
 - Only selectors that CSS Modules can `composes` are atomized (see the guide).
 - Shorthand + longhand in the same rule skip those properties for that rule.
-- Stick to CSS Modules local classes. Do not stack atomized classes, or another utility system on the same node, to override the same property. Prefer one class, or `/* atomic: skip */` when sharing would be wrong.
+- Same-file rules that set overlapping properties to different values stay local by default (`conflicts: "skip"`). Cross-file conflicts are not detected; avoid stacking atomized classes from separate files to override the same property.
+- `@keyframes` and `@counter-style` names defined in a module stay local so CSS Modules scoping does not desync from the global registry.
+- `@custom-media`, `@property`, and `@layer` order statements from scanned modules (and their relative `@import`s) are copied into the registry.
 - On small sheets, gzip/brotli often erase the atomic class win (many one-declaration rules compress worse than fewer larger ones). The payoff shows up when UI grows against a shared token surface: Modules CSS scales with components, the atom set scales with the design system.
 - This is **0.x**: the supported surface below is stable within a minor when practical, but breaking changes may land before 1.0.
 
@@ -167,11 +176,11 @@ The first build logs atom count, skip reasons, and source vs registry bytes.
 - `@zslabs/atomic-css-modules/vite` — `atomicCssModules`, plugin option types, registry virtual module ids
 - `@zslabs/atomic-css-modules/postcss` — `atomicCssModulesPostcss`, plugin option types
 - `@zslabs/atomic-css-modules/webpack` — `AtomicCssModulesWebpackPlugin`, plugin option types, `REGISTRY_STUB_PATH`
-- `@zslabs/atomic-css-modules` — `processCssModules`, `ProcessOptions` / `ProcessResult` and related result types, `SKIP_REASONS` / report helpers used with the pipeline
+- `@zslabs/atomic-css-modules` — `processCssModules`, `OverrideConflictError`, `ProcessOptions` / `ProcessResult` and related result types, `SKIP_REASONS` / report helpers, plus shared selector, shorthand, and skip-comment classifiers used by `@zslabs/stylelint-atomic-css-modules`
 
-**Internal** (exported for advanced use and tests; may change without a major bump)
+**Internal** (`@internal`, exported for advanced tooling and tests; may change without a major bump)
 
-- `FileScanCache`, `scanFiles`, `rewriteFiles`, `buildRegistryCss`, `sortAtomsForRegistry`, `comparePropertyCascadeOrder`, `ensureUniqueAtomNames`, `syncScanAtomHashes`, and lower-level atom/scan types
+- `FileScanCache`, `scanFiles`, `rewriteFiles`, `buildRegistryCss`, `sortAtomsForRegistry`, `ensureUniqueAtomNames`, `syncScanAtomHashes`
 
 ```ts
 import { processCssModules } from '@zslabs/atomic-css-modules'

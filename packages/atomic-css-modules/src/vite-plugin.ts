@@ -164,7 +164,10 @@ export function atomicCssModules(
       }
     },
     async hotUpdate(options) {
-      if (!state.isMatchingCssModule(options.file)) return
+      const relevant =
+        state.isMatchingCssModule(options.file) ||
+        state.registryDependencies().includes(options.file)
+      if (!relevant) return
       await state.applyFileChange(options.file)
       const graph = this.environment.moduleGraph
       const extra = []
@@ -185,9 +188,17 @@ export function atomicCssModules(
       }
       return [...options.modules, ...extra]
     },
-    transform(code, id) {
+    async transform(code, id) {
+      if (/[?&](?:raw|url|worker|sharedworker)\b/.test(id)) return null
       const [cleanId = id] = id.split('?')
-      if (needsRegistryImport(cleanId, code, ATOMIC_REGISTRY_ID)) {
+      if (
+        needsRegistryImport(
+          cleanId,
+          code,
+          ATOMIC_REGISTRY_ID,
+          state.moduleSuffixes
+        )
+      ) {
         return { code: prependRegistryImport(code, ATOMIC_REGISTRY_ID) }
       }
       return state.rewriteCssModule(cleanId, code)

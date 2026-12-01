@@ -1,4 +1,9 @@
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import path from 'node:path'
+import { transform } from 'lightningcss'
 import { describe, expect, it } from 'vitest'
+import { OverrideConflictError } from '../src/override-conflicts.js'
 import { processCssModules } from '../src/process.js'
 import { formatAtomizationReport } from '../src/report.js'
 
@@ -49,6 +54,7 @@ describe('atomization report', () => {
           reason: 'combinator',
         },
       ],
+      failures: [],
     })
     expect(result.report.registryBytes).toBeGreaterThan(0)
   })
@@ -919,14 +925,240 @@ describe('grouped selectors with nesting', () => {
 })
 
 describe('duplicate same-selector rules', () => {
-  it('merges registry composes into a single declaration', () => {
-    const { code } = run(`
+  it('merges registry composes into a single declaration when conflicts are allowed', () => {
+    const result = processCssModules(
+      [
+        {
+          filePath: 'component.module.css',
+          code: `
       .a { color: red; }
       .a { color: blue; }
-    `)
-    const rule = /\.a\s*\{[^}]*\}/.exec(code)?.[0] ?? ''
+    `,
+        },
+      ],
+      { registryImportPath, conflicts: 'allow' }
+    )
+    const file = result.files[0]
+    if (!file) throw new Error('expected one rewritten file')
+    const rule = /\.a\s*\{[^}]*\}/.exec(file.code)?.[0] ?? ''
     expect(rule.match(/composes:/g)?.length ?? 0).toBe(1)
     const names = extractComposedNames(rule)
     expect(names).toHaveLength(2)
+  })
+})
+
+describe('same-file override conflicts', () => {
+  it('keeps both classes local when they set the same property differently', () => {
+    const result = processCssModules(
+      [
+        {
+          filePath: 'icon.module.css',
+          code: '.icon { min-width: 16px; } .iconSmall { min-width: 12px; color: red; } .other { color: red; }',
+        },
+      ],
+      { registryImportPath }
+    )
+    const file = result.files[0]
+    if (!file) throw new Error('expected one rewritten file')
+    expect(file.code).toMatch(/\.icon\s*\{[^}]*min-width:\s*16px/)
+    expect(file.code).toMatch(/min-width:\s*12px/)
+    expect(result.registryCss).not.toMatch(/min-width/)
+    expect(result.registryCss).toMatch(/color:\s*(red|#f00)/)
+    expect(
+      result.report.skips.filter((skip) => skip.reason === 'override-conflict')
+    ).toHaveLength(2)
+  })
+
+  it('keeps shorthand and longhand overlap local across classes', () => {
+    const result = processCssModules(
+      [
+        {
+          filePath: 'box.module.css',
+          code: '.a { margin: 0; } .b { margin-left: 4px; }',
+        },
+      ],
+      { registryImportPath }
+    )
+    const file = result.files[0]
+    if (!file) throw new Error('expected one rewritten file')
+    expect(file.code).toMatch(/margin:\s*0/)
+    expect(file.code).toMatch(/margin-left:\s*4px/)
+    expect(file.code).not.toMatch(/composes:/)
+    expect(result.report.skips.map((skip) => skip.reason)).toEqual([
+      'override-conflict',
+      'override-conflict',
+    ])
+  })
+
+  it('throws OverrideConflictError when conflicts is error', () => {
+    expect(() =>
+      processCssModules(
+        [
+          {
+            filePath: 'icon.module.css',
+            code: '.icon { min-width: 16px; } .iconSmall { min-width: 12px; }',
+          },
+        ],
+        { registryImportPath, conflicts: 'error' }
+      )
+    ).toThrow(OverrideConflictError)
+  })
+})
+
+describe('local names', () => {
+  it('leaves declarations referencing local keyframes or counter-styles on the local class', () => {
+    const result = processCssModules(
+      [
+        {
+          filePath: 'spin.module.css',
+          code: [
+            '@keyframes spin { to { rotate: 1turn; } }',
+            '@counter-style thumbs { system: cyclic; symbols: "\\1F44D"; }',
+            '.a { animation: spin 1s; list-style-type: thumbs; color: red; }',
+            '.b { color: red; }',
+          ].join('\n'),
+        },
+      ],
+      { registryImportPath }
+    )
+    const file = result.files[0]
+    if (!file) throw new Error('expected one rewritten file')
+    expect(file.code).toMatch(/animation:[^;]*\bspin\b/)
+    expect(file.code).toMatch(/list-style-type:\s*thumbs/)
+    expect(result.registryCss).not.toMatch(/animation|list-style/)
+    expect(result.registryCss).toMatch(/color:\s*(red|#f00)/)
+    expect(
+      result.report.skips.filter((skip) => skip.reason === 'local-reference')
+    ).toHaveLength(2)
+  })
+})
+
+describe('lightningcss round trip & custom at-rules', () => {
+  it('rewrites a file that mixes an atom with var() inside @layer', () => {
+    const result = processCssModules(
+      [
+        {
+          filePath: 'layer.module.css',
+          code: '@layer x { .a { stroke-linecap: round; } .b .a { stroke: var(--c); } .c { stroke-linecap: round; } }',
+        },
+      ],
+      { registryImportPath }
+    )
+    const file = result.files[0]
+    if (!file) throw new Error('expected one rewritten file')
+    expect(file.code).toMatch(/stroke:\s*var\(--c\)/)
+    expect(result.registryCss).toMatch(/stroke-linecap:\s*round/)
+    expect(result.registryCss).toMatch(/@layer/)
+  })
+
+  it('leaves a custom at-rule inside a style rule untouched', () => {
+    const result = processCssModules(
+      [
+        {
+          filePath: 'token.module.css',
+          code: ".x { @token-text 'body'; color: red; } .y { color: red; }",
+        },
+      ],
+      { registryImportPath }
+    )
+    const file = result.files[0]
+    if (!file) throw new Error('expected one rewritten file')
+    expect(file.code).toMatch(/@token-text/)
+    expect(
+      result.report.skips.some((skip) => skip.reason === 'unknown-at-rule')
+    ).toBe(true)
+    expect(result.registryCss).toMatch(/color:\s*(red|#f00)/)
+  })
+
+  it('keeps the semicolon between statement custom at-rules', () => {
+    const result = processCssModules(
+      [
+        {
+          filePath: 'tokens.module.css',
+          code: [
+            '@token-block "card" { color: blue; }',
+            '@token-overflow "truncate";',
+            '@token-text "caption";',
+            '.a { color: red; }',
+          ].join('\n'),
+        },
+      ],
+      {
+        registryImportPath,
+        customAtRules: {
+          'token-block': { prelude: '<string>', body: 'style-block' },
+          'token-overflow': { prelude: '<string>', body: null },
+          'token-text': { prelude: '<string>', body: null },
+        },
+      }
+    )
+    const file = result.files[0]
+    if (!file) throw new Error('expected one rewritten file')
+    expect(file.code).toMatch(/@token-overflow "truncate";/)
+    expect(file.code).toMatch(/@token-text "caption";/)
+    expect(file.code).toMatch(/#00f/)
+  })
+})
+
+describe('per-file failures', () => {
+  it('keeps the broken file and still atomizes its neighbor unless strict is set', () => {
+    const result = processCssModules(
+      [
+        { filePath: 'bad.module.css', code: '{{{{' },
+        { filePath: 'ok.module.css', code: '.a { color: red; }' },
+      ],
+      { registryImportPath }
+    )
+    const bad = result.files.find((file) => file.filePath === 'bad.module.css')
+    const ok = result.files.find((file) => file.filePath === 'ok.module.css')
+    expect(bad?.code).toBe('{{{{')
+    expect(bad?.changed).toBe(false)
+    expect(ok?.code).toMatch(/composes:/)
+    expect(result.report.failures).toEqual([
+      { filePath: 'bad.module.css', message: expect.any(String) },
+    ])
+
+    expect(() =>
+      processCssModules(
+        [
+          { filePath: 'bad.module.css', code: '{{{{' },
+          { filePath: 'ok.module.css', code: '.a { color: red; }' },
+        ],
+        { registryImportPath, strict: true }
+      )
+    ).toThrow()
+  })
+})
+
+describe('registry definitions & condition grouping', () => {
+  it('emits imported @custom-media and merges adjacent @media wrappers', () => {
+    const dir = mkdtempSync(path.join(tmpdir(), 'atomic-media-'))
+    try {
+      const tokens = path.join(dir, 'tokens.css')
+      const component = path.join(dir, 'component.module.css')
+      writeFileSync(
+        tokens,
+        '@custom-media --breakpoint-md (min-width: 600px);\n'
+      )
+      writeFileSync(
+        component,
+        `@import "./tokens.css";\n@media (--breakpoint-md) { .a { color: red; display: flex; } }\n`
+      )
+      const result = processCssModules(
+        [{ filePath: component, code: readFileSync(component, 'utf8') }],
+        { registryImportPath }
+      )
+      expect(result.registryCss).toMatch(/@custom-media\s+--breakpoint-md/)
+      expect(result.registryCss.match(/@media\b/g)).toHaveLength(1)
+      expect(() =>
+        transform({
+          filename: 'registry.css',
+          code: Buffer.from(result.registryCss),
+          drafts: { customMedia: true },
+        })
+      ).not.toThrow()
+    } finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
   })
 })

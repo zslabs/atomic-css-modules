@@ -2,7 +2,8 @@
   "$schema": "./node_modules/oxfmt/configuration_schema.json",
   "ignorePatterns": [
     ".vscode/tokens.code-snippets",
-    ".vscode/tokens.lookup.json"
+    ".vscode/tokens.lookup.json",
+    "examples/*/next-env.d.ts"
   ],
   "printWidth": 80,
   "singleQuote": true,

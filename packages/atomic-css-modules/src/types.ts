@@ -6,6 +6,7 @@ import type {
   Declaration,
   MediaList,
   MediaQuery,
+  Rule,
   Selector,
   SelectorComponent,
   SelectorList,
@@ -81,6 +82,8 @@ export interface RewrittenFile {
   changed: boolean
   /** JSON source map when {@link ProcessOptions.sourceMap} is enabled. */
   map?: string
+  /** Set when rewrite failed and {@link ProcessOptions.strict} is off. */
+  failure?: string
 }
 
 export const SKIP_REASONS = [
@@ -92,6 +95,9 @@ export const SKIP_REASONS = [
   'chained-pseudo',
   'shorthand-conflict',
   'skip-comment',
+  'override-conflict',
+  'local-reference',
+  'unknown-at-rule',
 ] as const
 
 export type SkipReason = (typeof SKIP_REASONS)[number]
@@ -103,6 +109,12 @@ export interface AtomizationSkip {
   reason: SkipReason
 }
 
+/** A file left unchanged because scan or rewrite threw. */
+export interface AtomizationFailure {
+  filePath: string
+  message: string
+}
+
 /** Counts from one scan + registry pass. */
 export interface AtomizationReport {
   files: number
@@ -111,6 +123,7 @@ export interface AtomizationReport {
   bytesIn: number
   registryBytes: number
   skips: AtomizationSkip[]
+  failures: AtomizationFailure[]
 }
 
 /** Result of the full scan + rewrite pipeline. */
@@ -119,6 +132,17 @@ export interface ProcessResult {
   /** Generated CSS for the shared atomic registry. Empty string if no atoms were found. */
   registryCss: string
   report: AtomizationReport
+}
+
+export type ConflictMode = 'skip' | 'error' | 'allow'
+
+export interface AtomicCustomAtRule {
+  prelude?: string | null
+  body?: 'declaration-list' | 'rule-list' | 'style-block' | null
+}
+
+export interface AtomicCustomAtRules {
+  [name: string]: AtomicCustomAtRule
 }
 
 export interface ProcessOptions {
@@ -138,6 +162,21 @@ export interface ProcessOptions {
   sourceMap?: boolean
   /** When true, atom class names use a readable slug plus a short key hash (`color-red-a1b2c3`) instead of production hashes. */
   debugNames?: boolean
+  /**
+   * What to do when two rules in one file set overlapping properties to
+   * different values under the same pseudo/at-rule condition.
+   * - `"skip"` (default): leave conflicting declarations on the local classes
+   * - `"error"`: throw {@link OverrideConflictError}
+   * - `"allow"`: atomize both and let registry order decide
+   */
+  conflicts?: ConflictMode
+  /**
+   * Custom at-rules with a body are passed through to lightningcss.
+   * Statement at-rules are left unknown so the printer keeps their semicolons.
+   */
+  customAtRules?: AtomicCustomAtRules
+  /** When true, a scan or rewrite exception fails the build instead of keeping the original file. */
+  strict?: boolean
 }
 
 /** Per-declaration decision recorded during scan for plan-driven rewrite. */
@@ -172,6 +211,12 @@ export interface ScanRuleInfo {
 export interface ScanFileResult {
   filePath: string
   rules: ScanRuleInfo[]
+  /** `@custom-media`, `@property`, and `@layer` order rules this file depends on. */
+  definitions: Rule[]
+  /** Resolved `@import` files inspected while collecting {@link definitions}. */
+  importedFiles?: string[]
+  /** Set when this file could not be scanned and should be left unchanged. */
+  failure?: string
 }
 
 export interface ScanResult {

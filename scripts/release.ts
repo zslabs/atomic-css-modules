@@ -14,7 +14,10 @@ import { fileURLToPath } from 'node:url'
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 const pkgPath = path.join(root, 'packages/atomic-css-modules/package.json')
-const changelogPath = path.join(root, 'packages/atomic-css-modules/CHANGELOG.md')
+const changelogPath = path.join(
+  root,
+  'packages/atomic-css-modules/CHANGELOG.md'
+)
 const stylelintPkgPath = path.join(
   root,
   'packages/stylelint-atomic-css-modules/package.json'
@@ -86,7 +89,9 @@ function changelogNotes(version: string): string {
 
 function assertNpmAuth(): void {
   if (commandOk('npm', ['whoami'])) return
-  console.error('npm is not logged in. Run `npm login`, then `npm run release`.')
+  console.error(
+    'npm is not logged in. Run `npm login`, then `npm run release`.'
+  )
   process.exit(1)
 }
 
@@ -94,6 +99,29 @@ function assertCleanTree(): void {
   const status = capture('git', ['status', '--porcelain'])
   if (status.length === 0) return
   console.error('Working tree is dirty. Commit or stash before releasing.')
+  process.exit(1)
+}
+
+function assertStylelintCoreDepMatches(coreVersion: string): void {
+  const parsed: unknown = JSON.parse(readFileSync(stylelintPkgPath, 'utf8'))
+  const deps =
+    typeof parsed === 'object' &&
+    parsed !== null &&
+    'dependencies' in parsed &&
+    typeof parsed.dependencies === 'object' &&
+    parsed.dependencies !== null
+      ? parsed.dependencies
+      : null
+  const range =
+    deps && '@zslabs/atomic-css-modules' in deps
+      ? String(Reflect.get(deps, '@zslabs/atomic-css-modules'))
+      : ''
+  const [major = '0', minor = '0'] = coreVersion.split('.')
+  const expectedPrefix = major === '0' ? `^0.${minor}.` : `^${major}.`
+  if (range.startsWith(expectedPrefix) || range === coreVersion) return
+  console.error(
+    `packages/stylelint-atomic-css-modules/package.json pins @zslabs/atomic-css-modules to "${range}", which does not cover ${coreVersion}.`
+  )
   process.exit(1)
 }
 
@@ -113,6 +141,7 @@ const notes = changelogNotes(pkg.version)
 
 assertNpmAuth()
 assertCleanTree()
+assertStylelintCoreDepMatches(pkg.version)
 
 console.log(`Testing ${pkg.name}@${pkg.version}`)
 run('npm', ['test', '-w', pkg.name])
