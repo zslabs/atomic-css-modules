@@ -2,39 +2,64 @@
  * Builds the shared atomic registry stylesheet from every {@link Atom}
  * collected while scanning. Reuses the real `Declaration`/`MediaQuery` AST
  * objects captured during the scan and asks lightningcss to print them by
- * fully replacing an (empty) stylesheet's rules in `StyleSheetExit` - this
- * lets lightningcss's own printer serialize declarations we never wrote as
- * source text ourselves.
+ * replacing an empty stylesheet's rules in `StyleSheetExit`.
  */
 import type { Rule, StyleRule } from 'lightningcss'
 import { transform } from 'lightningcss'
-import { comparePropertyCascadeOrder } from './shorthand-groups.js'
-import type { Atom, AtomWrapper } from './types.js'
+import { locationStub, stripNullsDeep } from './declaration-utils.js'
+import { userStylesheetOptions } from './lightning-options.js'
+import { propertyCascadeRank, propertyFamilyKey } from './shorthand-groups.js'
+import type { Atom, AtomCondition, AtomWrapper } from './types.js'
 
-/**
- * Stable registry emission order: shorthands before their longhands, then
- * property name, then atom key fingerprint. Equal-specificity atoms resolve
- * by this stylesheet order when multiple classes land on one element.
- */
-export function sortAtomsForRegistry(atoms: readonly Atom[]): Atom[] {
-  return [...atoms].sort((left, right) => {
-    const cascade = comparePropertyCascadeOrder(
-      left.key.property,
-      right.key.property
-    )
-    if (cascade !== 0) return cascade
-    const byProperty = left.key.property.localeCompare(right.key.property)
-    if (byProperty !== 0) return byProperty
-    return left.keyString.localeCompare(right.keyString)
-  })
+export interface RegistryBuildOptions {
+  definitions?: readonly Rule[]
 }
 
-function locationStub(): {
-  source_index: number
-  line: number
-  column: number
-} {
-  return { source_index: 0, line: 0, column: 1 }
+const CONDITION_COLLATOR = new Intl.Collator('en', { numeric: true })
+
+function compareCodeUnits(left: string, right: string): number {
+  if (left < right) return -1
+  if (left > right) return 1
+  return 0
+}
+
+/**
+ * Stable, strictly transitive registry emission order: bare atoms before
+ * conditioned (`@media` / `@container` / `@supports`) atoms so responsive
+ * overrides always follow base rules of equal specificity and share a single
+ * at-rule wrapper; within each condition, shorthands precede their
+ * sub-shorthands and longhands (via {@link propertyCascadeRank}), then by
+ * property name, then by atom key fingerprint.
+ */
+export function sortAtomsForRegistry(atoms: readonly Atom[]): Atom[] {
+  const decorated = atoms.map((atom) => ({
+    atom,
+    conditionKey:
+      atom.key.condition.length === 0 ? '' : JSON.stringify(atom.key.condition),
+    familyKey: propertyFamilyKey(atom.key.property),
+    rank: propertyCascadeRank(atom.key.property),
+  }))
+
+  decorated.sort((left, right) => {
+    const leftBare = left.conditionKey === ''
+    const rightBare = right.conditionKey === ''
+    if (leftBare !== rightBare) return leftBare ? -1 : 1
+    if (!leftBare && left.conditionKey !== right.conditionKey) {
+      return CONDITION_COLLATOR.compare(left.conditionKey, right.conditionKey)
+    }
+    const byFamily = compareCodeUnits(left.familyKey, right.familyKey)
+    if (byFamily !== 0) return byFamily
+    const rankDiff = right.rank - left.rank
+    if (rankDiff !== 0) return rankDiff
+    const byProperty = compareCodeUnits(
+      left.atom.key.property,
+      right.atom.key.property
+    )
+    if (byProperty !== 0) return byProperty
+    return compareCodeUnits(left.atom.keyString, right.atom.keyString)
+  })
+
+  return decorated.map((item) => item.atom)
 }
 
 function atomSelector(atom: Atom): StyleRule['selectors'][number] {
@@ -59,14 +84,14 @@ function atomStyleRule(atom: Atom): Rule {
   }
 }
 
-function wrapOne(wrapper: AtomWrapper, inner: Rule): Rule {
+function wrapMany(wrapper: AtomWrapper, rules: Rule[]): Rule {
   if (wrapper.kind === 'media') {
     return {
       type: 'media',
       value: {
         loc: locationStub(),
         query: wrapper.query,
-        rules: [inner],
+        rules,
       },
     }
   }
@@ -75,7 +100,7 @@ function wrapOne(wrapper: AtomWrapper, inner: Rule): Rule {
       type: 'container',
       value: {
         loc: locationStub(),
-        rules: [inner],
+        rules,
         ...(wrapper.name ? { name: wrapper.name } : {}),
         ...(wrapper.condition ? { condition: wrapper.condition } : {}),
       },
@@ -87,7 +112,7 @@ function wrapOne(wrapper: AtomWrapper, inner: Rule): Rule {
       value: {
         loc: locationStub(),
         condition: wrapper.condition,
-        rules: [inner],
+        rules,
       },
     }
   }
@@ -96,7 +121,7 @@ function wrapOne(wrapper: AtomWrapper, inner: Rule): Rule {
       type: 'layer-block',
       value: {
         loc: locationStub(),
-        rules: [inner],
+        rules,
         ...(wrapper.name ? { name: wrapper.name } : {}),
       },
     }
@@ -106,7 +131,7 @@ function wrapOne(wrapper: AtomWrapper, inner: Rule): Rule {
       type: 'starting-style',
       value: {
         loc: locationStub(),
-        rules: [inner],
+        rules,
       },
     }
   }
@@ -114,34 +139,81 @@ function wrapOne(wrapper: AtomWrapper, inner: Rule): Rule {
     type: 'scope',
     value: {
       loc: locationStub(),
-      rules: [inner],
+      rules,
       ...(wrapper.scopeStart ? { scopeStart: wrapper.scopeStart } : {}),
       ...(wrapper.scopeEnd ? { scopeEnd: wrapper.scopeEnd } : {}),
     },
   }
 }
 
-function wrapInCondition(atom: Atom, styleRule: Rule): Rule {
-  return atom.key.condition.reduceRight(
-    (inner, wrapper) => wrapOne(wrapper, inner),
-    styleRule
-  )
+function wrapRules(condition: AtomCondition, rules: Rule[]): Rule[] {
+  let wrapped = rules
+  for (let index = condition.length - 1; index >= 0; index -= 1) {
+    const wrapper = condition[index]
+    if (!wrapper) continue
+    wrapped = [wrapMany(wrapper, wrapped)]
+  }
+  return wrapped
+}
+
+/**
+ * Merge adjacent sorted atoms that already share an identical at-rule wrapper
+ * chain. Never reorders atoms, so cascade semantics are preserved verbatim.
+ */
+function groupAdjacentConditions(atoms: readonly Atom[]): {
+  condition: AtomCondition
+  rules: Rule[]
+}[] {
+  const groups: {
+    condition: AtomCondition
+    conditionKey: string
+    rules: Rule[]
+  }[] = []
+  for (const atom of atoms) {
+    const conditionKey =
+      atom.key.condition.length === 0 ? '' : JSON.stringify(atom.key.condition)
+    const styleRule = atomStyleRule(atom)
+    const previous = groups.at(-1)
+    if (
+      previous &&
+      conditionKey !== '' &&
+      previous.conditionKey === conditionKey
+    ) {
+      previous.rules.push(styleRule)
+      continue
+    }
+    groups.push({
+      condition: atom.key.condition,
+      conditionKey,
+      rules: [styleRule],
+    })
+  }
+  return groups
 }
 
 /** Builds the atomic registry CSS text for a set of collected atoms. Returns an empty string if there are none. */
-export function buildRegistryCss(atoms: Iterable<Atom>): string {
+export function buildRegistryCss(
+  atoms: Iterable<Atom>,
+  options: RegistryBuildOptions = {}
+): string {
   const atomList = sortAtomsForRegistry([...atoms])
-  if (atomList.length === 0) return ''
+  const definitions = options.definitions ?? []
+  if (atomList.length === 0 && definitions.length === 0) return ''
 
+  const groups = groupAdjacentConditions(atomList)
   const result = transform({
     filename: 'atomic-registry.css',
     code: Buffer.from(''),
+    ...userStylesheetOptions(),
     visitor: {
       StyleSheetExit(sheet) {
-        sheet.rules = atomList.map((atom) =>
-          wrapInCondition(atom, atomStyleRule(atom))
-        )
-        return sheet
+        const rules: Rule[] = [
+          ...definitions,
+          ...groups.flatMap((group) => wrapRules(group.condition, group.rules)),
+        ]
+        const target = stripNullsDeep(sheet)
+        target.rules = stripNullsDeep(rules)
+        return target
       },
     },
   })

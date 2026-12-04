@@ -23,13 +23,15 @@ If a rule has a shorthand and any of its longhands (`margin` + `margin-left`), n
 
 ## Registry order
 
-The shared registry is emitted in a fixed order:
+The shared registry is emitted in a strictly transitive order:
 
-1. Shorthands before their longhands (so `margin` then `margin-top` when both atoms exist)
-2. Then by property name
-3. Then by atom key (value / `!important` / pseudo / at-rule condition)
+1. `all` first, then alphabetically by property family (`color`, `gap`/`column-gap`, `inset`/`bottom`, `margin`/`margin-top`)
+2. Within each family, shorthands before their sub-shorthands and longhands (`gap` before `column-gap`, `inset` before `bottom`, `margin` before `margin-top`)
+3. Then by property name and atom key (value / `!important` / pseudo / at-rule condition)
 
-Equal-specificity atoms win by that stylesheet order. Changing `composes` name order or the HTML `class` attribute does not change which atom wins. If two local classes set the same property to different values, keep the declarations on one rule or use `/* atomic: skip */`.
+Adjacent atoms that share an identical at-rule condition (`@media`, `@layer`, `@container`, `@supports`) are grouped into a single wrapper rule without reordering.
+
+Equal-specificity atoms win by that stylesheet order. Changing `composes` name order or the HTML `class` attribute does not change which atom wins. If two local classes in the same file are stacked on one element to override a property, set `conflicts: "skip"` (or use `/* atomic: skip */`) to keep conflicting declarations local; cross-file clashes are not detected.
 
 ## Size and compression
 
@@ -37,6 +39,6 @@ Raw registry bytes can shrink when the same declarations repeat. Over the wire, 
 
 ## Non-goals
 
-- Last-wins overrides from stacking local classes that set the same property
+- Detecting override conflicts across separate files
 - Atomizing combinators or compounds while still using Modules `composes`
 - Reimplementing CSS Modules compose resolution here

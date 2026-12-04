@@ -1,14 +1,17 @@
 /**
  * webpack 5 / Rspack plugin wrapper around the core atomic CSS Modules
- * pipeline, for setups that process CSS with css-loader.
+ * pipeline.
  *
  * The registry is a stub CSS file shipped with the package. A loader fills
  * it from the shared scan cache on every compilation, and a JS loader imports
- * it from any module that loads a CSS module. Because its name is not
+ * it from any module that loads a matching CSS module. Because its name is not
  * `*.module.css`, css-loader treats it as global CSS, so atom class names
  * stay unscoped.
  */
-import { realpath } from 'node:fs/promises'
+import { createHash } from 'node:crypto'
+import { existsSync, readFileSync } from 'node:fs'
+import path from 'node:path'
+import { fileURLToPath } from 'node:url'
 import {
   createAtomicPluginState,
   isJsModule,
@@ -21,7 +24,7 @@ import {
   REGISTRY_STUB_PATH,
   REWRITE_LOADER_PATH,
 } from './webpack/paths.js'
-import { registerState } from './webpack/state-registry.js'
+import { registerState, type LoaderOptions } from './webpack/state-registry.js'
 
 export type { AtomicCssModulesPluginOptions } from './plugin-state.js'
 export { REGISTRY_STUB_PATH } from './webpack/paths.js'
@@ -43,6 +46,7 @@ export interface CompilerLike {
   options: {
     mode?: string
     devtool?: false | string
+    entry?: unknown
     module: { rules: unknown[] }
   }
   hooks: {
@@ -53,6 +57,19 @@ export interface CompilerLike {
         name: string,
         fn: (compilation: unknown) => Promise<void>
       ): void
+    }
+    thisCompilation?: {
+      tap(name: string, fn: (compilation: unknown) => void): void
+    }
+  }
+  webpack?: {
+    sources?: {
+      ReplaceSource?: new (
+        source: unknown,
+        name?: string
+      ) => {
+        replace(start: number, end: number, newValue: string): void
+      }
     }
   }
   getInfrastructureLogger(name: string): { info(message: string): void }
@@ -69,39 +86,58 @@ export class AtomicCssModulesWebpackPlugin {
     this.state = createAtomicPluginState(options)
   }
 
+  /**
+   * Deterministic version string combining package version and atomization
+   * options. Can be wired into webpack/Rspack `cache.version`.
+   */
+  get cacheVersion(): string {
+    return computeCacheKey(this.options, this.options.debugNames)
+  }
+
   apply(compiler: CompilerLike): void {
     const state = this.state
-    const loaderOptions = registerState(state)
-    loaderOptions.cacheRegistry = !('rspack' in compiler)
+    const debugNames =
+      this.options.debugNames ?? compiler.options.mode === 'development'
+    const cacheKey = computeCacheKey(this.options, debugNames)
+    const stateId = stableStateId(compiler, cacheKey)
+    const loaderOptions = registerState(state, stateId, cacheKey)
+    const placeholder = usesRspackExtract(compiler)
+      ? `__atomic_registry_${stateId}__`
+      : undefined
+    const registryLoaderOptions: LoaderOptions = placeholder
+      ? { ...loaderOptions, placeholder }
+      : loaderOptions
     let reported = false
     let ready = false
     let rebuilding = false
 
+    splicePreprocessorRewrite(compiler.options.module.rules, loaderOptions)
     compiler.options.module.rules.push(
       {
         enforce: 'pre',
-        test: (filePath: string) => state.isMatchingCssModule(filePath),
+        test: (filePath: string) =>
+          state.isMatchingCssModule(filePath) &&
+          !isPreprocessorSource(filePath),
         use: [{ loader: REWRITE_LOADER_PATH, options: loaderOptions }],
       },
       {
         enforce: 'pre',
         test: (filePath: string) => filePath === REGISTRY_STUB_PATH,
-        use: [{ loader: REGISTRY_LOADER_PATH, options: loaderOptions }],
+        use: [{ loader: REGISTRY_LOADER_PATH, options: registryLoaderOptions }],
       },
       {
         enforce: 'pre',
         test: isJsModule,
         exclude: /node_modules/,
-        use: [{ loader: INJECT_LOADER_PATH }],
+        use: [{ loader: INJECT_LOADER_PATH, options: loaderOptions }],
       }
     )
 
     const sync = async (): Promise<void> => {
+      state.resetCompilationFiles()
       const cacheCleared = state.configure({
-        // Resolved module paths are realpaths; a symlinked context would not match.
-        root: await realpath(compiler.context),
-        debugNames:
-          this.options.debugNames ?? compiler.options.mode === 'development',
+        root: compiler.context,
+        debugNames,
         sourceMap: Boolean(compiler.options.devtool),
       })
       const modified = compiler.modifiedFiles
@@ -125,25 +161,308 @@ export class AtomicCssModulesWebpackPlugin {
       }
     }
 
+    if (placeholder) {
+      tapPlaceholderReplacement(compiler, state, placeholder)
+    }
     compiler.hooks.beforeRun.tapPromise(PLUGIN_NAME, sync)
     compiler.hooks.watchRun.tapPromise(PLUGIN_NAME, sync)
     compiler.hooks.finishMake.tapPromise(PLUGIN_NAME, async (compilation) => {
       if (rebuilding || !isCompilation(compilation)) return
+      const paths = compilationModulePaths(compilation, state)
+      if (paths.length > 0) state.useCompilationFiles(paths)
+      if (placeholder) return
       if (state.emittedRegistryHash() === state.registryHash) return
       const patched = patchRegistryCss(compilation, state.registryCss)
-      const nativeModules = nativeRegistryModules(compilation)
-      if (!patched && nativeModules.length === 0) return
+      const registryModules = rebuildableRegistryModules(compilation)
+      if (!patched && registryModules.length === 0) return
       rebuilding = true
       try {
-        // Record the hash before rebuilding. A native rebuild re-enters this
-        // hook from the loader, and the content patch does not.
+        // Record the hash before rebuilding: a rebuild re-enters finishMake
+        // from the loader, whereas the in-place content patch does not.
         state.noteEmittedRegistryHash(state.registryHash)
-        await Promise.all(nativeModules.map((mod) => rebuild(compilation, mod)))
+        await Promise.all(
+          registryModules.map((mod) => rebuild(compilation, mod))
+        )
+        if (patched) patchRegistryCss(compilation, state.registryCss)
       } finally {
         rebuilding = false
       }
     })
   }
+}
+
+interface CssAsset {
+  name: string
+  source: { source(): string | Buffer }
+}
+
+interface AssetCompilation {
+  getAssets(): CssAsset[]
+  updateAsset(name: string, source: unknown): void
+  hooks: {
+    processAssets: {
+      tap(options: { name: string; stage: number }, fn: () => void): void
+    }
+  }
+}
+
+const PROCESS_ASSETS_STAGE_OPTIMIZE = 100
+
+function usesRspackExtract(compiler: CompilerLike): boolean {
+  if (!('rspack' in compiler)) return false
+  return rulesHaveCssExtract(compiler.options.module.rules)
+}
+
+function rulesHaveCssExtract(rules: unknown[]): boolean {
+  for (const rule of rules) {
+    if (!isLooseRule(rule)) continue
+    if (Array.isArray(rule.oneOf) && rulesHaveCssExtract(rule.oneOf)) {
+      return true
+    }
+    if (Array.isArray(rule.rules) && rulesHaveCssExtract(rule.rules)) {
+      return true
+    }
+    const use = normalizeUse(rule)
+    if (
+      use?.some((entry) => /css-extract|cssextractloader/i.test(entry.loader))
+    ) {
+      return true
+    }
+  }
+  return false
+}
+
+function tapPlaceholderReplacement(
+  compiler: CompilerLike,
+  state: AtomicPluginState,
+  placeholder: string
+): void {
+  const hook = compiler.hooks.thisCompilation
+  if (!hook) return
+  const ReplaceSource = compiler.webpack?.sources?.ReplaceSource
+  const pattern = new RegExp(`\\.${placeholder}\\s*\\{[^{}]*\\}\\n?`, 'g')
+
+  hook.tap(PLUGIN_NAME, (compilation) => {
+    if (!isAssetCompilation(compilation)) return
+    compilation.hooks.processAssets.tap(
+      { name: PLUGIN_NAME, stage: PROCESS_ASSETS_STAGE_OPTIMIZE },
+      () => {
+        const replacement = state.registryCss
+        for (const asset of compilation.getAssets()) {
+          if (!asset.name.endsWith('.css')) continue
+          const raw = asset.source.source()
+          const text = typeof raw === 'string' ? raw : raw.toString('utf8')
+          pattern.lastIndex = 0
+          const matches = [...text.matchAll(pattern)]
+          if (matches.length === 0) continue
+
+          if (ReplaceSource) {
+            const replaced = new ReplaceSource(asset.source, asset.name)
+            for (const [index, match] of matches.entries()) {
+              const start = match.index
+              if (start === undefined) continue
+              const end = start + match[0].length - 1
+              replaced.replace(start, end, index === 0 ? replacement : '')
+            }
+            compilation.updateAsset(asset.name, replaced)
+          } else {
+            let seen = false
+            const next = text.replace(pattern, () => {
+              if (seen) return ''
+              seen = true
+              return replacement
+            })
+            compilation.updateAsset(asset.name, {
+              source: () => next,
+              size: () => Buffer.byteLength(next),
+            })
+          }
+        }
+        state.noteEmittedRegistryHash(state.registryHash)
+      }
+    )
+  })
+}
+
+function isAssetCompilation(value: unknown): value is AssetCompilation {
+  if (typeof value !== 'object' || value === null) return false
+  if (!('getAssets' in value) || typeof value.getAssets !== 'function') {
+    return false
+  }
+  if (!('updateAsset' in value) || typeof value.updateAsset !== 'function') {
+    return false
+  }
+  if (
+    !('hooks' in value) ||
+    typeof value.hooks !== 'object' ||
+    value.hooks === null
+  ) {
+    return false
+  }
+  return (
+    'processAssets' in value.hooks &&
+    typeof value.hooks.processAssets === 'object' &&
+    value.hooks.processAssets !== null &&
+    'tap' in value.hooks.processAssets &&
+    typeof value.hooks.processAssets.tap === 'function'
+  )
+}
+
+function stableStateId(compiler: CompilerLike, version: string): string {
+  let entry = ''
+  try {
+    entry = JSON.stringify(compiler.options.entry) ?? ''
+  } catch {
+    entry = ''
+  }
+  return createHash('sha256')
+    .update(compiler.context)
+    .update('\0')
+    .update(entry)
+    .update('\0')
+    .update(version)
+    .digest('hex')
+    .slice(0, 16)
+}
+
+const PREPROCESSOR_LOADER =
+  /(?:^|[\\/])(?:less-loader|sass-loader|stylus-loader)(?:[\\/]|$)/
+
+function isPreprocessorSource(filePath: string): boolean {
+  return /\.(?:less|scss|sass|styl)$/i.test(filePath)
+}
+
+interface LooseRule {
+  oneOf?: unknown
+  rules?: unknown
+  use?: unknown
+  loader?: unknown
+  options?: unknown
+}
+
+interface LoaderUse {
+  loader: string
+  options?: unknown
+  [field: string]: unknown
+}
+
+function splicePreprocessorRewrite(
+  rules: unknown[],
+  loaderOptions: LoaderOptions
+): void {
+  for (const rule of rules) {
+    if (!isLooseRule(rule)) continue
+    if (Array.isArray(rule.oneOf)) {
+      splicePreprocessorRewrite(rule.oneOf, loaderOptions)
+    }
+    if (Array.isArray(rule.rules)) {
+      splicePreprocessorRewrite(rule.rules, loaderOptions)
+    }
+    const use = normalizeUse(rule)
+    if (!use) continue
+    const index = lastPreprocessor(use)
+    if (index < 0) continue
+    if (use.some((entry) => entry.loader === REWRITE_LOADER_PATH)) continue
+    use.splice(index, 0, {
+      loader: REWRITE_LOADER_PATH,
+      options: { ...loaderOptions, compiled: true },
+    })
+    rule.use = use
+    delete rule.loader
+    delete rule.options
+  }
+}
+
+function isLooseRule(value: unknown): value is LooseRule {
+  return typeof value === 'object' && value !== null
+}
+
+function normalizeUse(rule: LooseRule): LoaderUse[] | undefined {
+  if ('use' in rule && rule.use !== undefined) {
+    if (typeof rule.use === 'function') return undefined
+    return toUseList(rule.use)
+  }
+  if (typeof rule.loader === 'string') {
+    return [
+      {
+        loader: rule.loader,
+        ...(rule.options !== undefined ? { options: rule.options } : {}),
+      },
+    ]
+  }
+  return undefined
+}
+
+function toUseList(use: unknown): LoaderUse[] | undefined {
+  if (typeof use === 'string') return [{ loader: use }]
+  if (Array.isArray(use)) {
+    const entries: LoaderUse[] = []
+    for (const entry of use) {
+      const normalized = toUseList(entry)
+      if (!normalized) return undefined
+      entries.push(...normalized)
+    }
+    return entries
+  }
+  if (typeof use === 'object' && use !== null && isLoaderEntry(use)) {
+    return [{ ...use, loader: use.loader }]
+  }
+  return undefined
+}
+
+function isLoaderEntry(
+  value: object
+): value is Record<string, unknown> & { loader: string } {
+  return 'loader' in value && typeof value.loader === 'string'
+}
+
+function lastPreprocessor(use: readonly LoaderUse[]): number {
+  let found = -1
+  for (const [index, entry] of use.entries()) {
+    if (PREPROCESSOR_LOADER.test(entry.loader)) found = index
+  }
+  return found
+}
+
+/**
+ * Cross-platform discovery of CSS Modules built in this compilation. Inspects
+ * `mod.resource` and `[|!]`-delimited segments of `mod.identifier()` without
+ * assuming POSIX leading slashes.
+ */
+function compilationModulePaths(
+  compilation: CompilationLike,
+  state: AtomicPluginState
+): string[] {
+  const found = new Set<string>()
+  const consider = (raw: string): void => {
+    const clean = raw.split('?')[0]?.trim()
+    if (!clean || !path.isAbsolute(clean)) return
+    if (state.isMatchingCssModule(clean)) found.add(clean)
+  }
+
+  for (const mod of compilation.modules) {
+    if (typeof mod !== 'object' || mod === null) continue
+    if ('resource' in mod) {
+      const resource: unknown = Reflect.get(mod, 'resource')
+      if (typeof resource === 'string') consider(resource)
+    }
+    const id = moduleIdentifier(mod)
+    if (!id) continue
+    for (const segment of id.split(/[|!]/)) consider(segment)
+  }
+  return [...found]
+}
+
+function rebuildableRegistryModules(compilation: CompilationLike): unknown[] {
+  const modules: unknown[] = []
+  for (const mod of compilation.modules) {
+    const id = moduleIdentifier(mod)
+    if (!id || id.startsWith('css|')) continue
+    if (id.includes(REGISTRY_STUB_PATH) || id.includes('registry.css')) {
+      modules.push(mod)
+    }
+  }
+  return modules
 }
 
 function isCompilation(value: unknown): value is CompilationLike {
@@ -166,8 +485,7 @@ function moduleIdentifier(mod: unknown): string | undefined {
   return typeof id === 'string' ? id : undefined
 }
 
-/** webpack stores the registry CSS on the extract module, so a new file can
- * be written there after the loader has already run. */
+/** webpack MiniCssExtractPlugin stores registry CSS on its `css|...` module. */
 function patchRegistryCss(compilation: CompilationLike, css: string): boolean {
   const next = Buffer.from(css)
   let patched = false
@@ -181,17 +499,6 @@ function patchRegistryCss(compilation: CompilationLike, css: string): boolean {
     patched = true
   }
   return patched
-}
-
-function nativeRegistryModules(compilation: CompilationLike): unknown[] {
-  const modules: unknown[] = []
-  for (const mod of compilation.modules) {
-    const id = moduleIdentifier(mod)
-    if (id?.startsWith('css/auto|') && id.includes('registry.css')) {
-      modules.push(mod)
-    }
-  }
-  return modules
 }
 
 interface RegistryCssModule {
@@ -216,6 +523,56 @@ function rebuild(compilation: CompilationLike, mod: unknown): Promise<void> {
       else resolve()
     })
   })
+}
+
+let cachedPkgVersion: string | undefined
+
+function packageVersion(): string {
+  if (cachedPkgVersion !== undefined) return cachedPkgVersion
+  const candidates = [
+    fileURLToPath(new URL('../package.json', import.meta.url)),
+    fileURLToPath(new URL('../../package.json', import.meta.url)),
+  ]
+  for (const candidate of candidates) {
+    if (!existsSync(candidate)) continue
+    try {
+      const parsed: unknown = JSON.parse(readFileSync(candidate, 'utf8'))
+      if (
+        typeof parsed === 'object' &&
+        parsed !== null &&
+        'version' in parsed &&
+        typeof parsed.version === 'string'
+      ) {
+        cachedPkgVersion = parsed.version
+        return cachedPkgVersion
+      }
+    } catch {
+      // Fall through to default
+    }
+  }
+  cachedPkgVersion = '0.0.0'
+  return cachedPkgVersion
+}
+
+function computeCacheKey(
+  options: AtomicCssModulesPluginOptions,
+  debugNames: boolean | undefined
+): string {
+  const digest = createHash('sha256')
+    .update(
+      JSON.stringify({
+        version: packageVersion(),
+        include: options.include ?? null,
+        exclude: options.exclude ?? null,
+        conflicts: options.conflicts ?? 'allow',
+        customAtRules: options.customAtRules ?? null,
+        strict: options.strict === true,
+        debugNames: debugNames ?? null,
+      })
+    )
+    .digest('hex')
+    .slice(0, 16)
+  return `${packageVersion()}:${digest}`
 }
 
 function invalidateBuild(mod: object): void {

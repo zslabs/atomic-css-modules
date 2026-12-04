@@ -1,8 +1,10 @@
 /**
- * Fills the registry stub from the shared scan cache. On webpack the result
- * is cached against the CSS module files. Rspack does not expose the
- * extracted CSS, so that loader runs on every compilation and the watch
- * scan has to pick up new imports before it does.
+ * Fills the registry stub from the shared scan cache.
+ *
+ * When Rspack `CssExtractRspackPlugin` is active (`options.placeholder`),
+ * emits a single deterministic placeholder rule that `processAssets` replaces
+ * via `ReplaceSource` once all modules (including `.module.less`) have built
+ * and compilation-scoped filtering has run.
  */
 import type { LoaderContext } from './loader-context.js'
 import { resolveState } from './state-registry.js'
@@ -10,10 +12,13 @@ import { resolveState } from './state-registry.js'
 export default function registryLoader(this: LoaderContext): void {
   const options = this.getOptions()
   const state = resolveState(options)
-  const cacheRegistry = options.cacheRegistry !== false
-  this.cacheable(cacheRegistry)
-  if (cacheRegistry) {
-    for (const filePath of state.cssModulePaths()) this.addDependency(filePath)
+  this.cacheable(false)
+  for (const filePath of state.registryDependencies()) {
+    this.addDependency(filePath)
+  }
+  if (options.placeholder) {
+    this.callback(null, `.${options.placeholder} { --atomic-registry: 0; }\n`)
+    return
   }
   state.noteEmittedRegistryHash(state.registryHash)
   this.callback(null, state.registryCss)

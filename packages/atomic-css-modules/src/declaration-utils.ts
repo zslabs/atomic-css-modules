@@ -1,7 +1,7 @@
 /**
  * Helpers for reading lightningcss `Declaration` / `DeclarationBlock` values.
  */
-import type { Declaration, DeclarationBlock } from 'lightningcss'
+import type { Declaration, DeclarationBlock, Location2 } from 'lightningcss'
 
 /** True for CSS Modules `composes`, whether lightningcss parsed it or left it unparsed. */
 export function isComposesDeclaration(declaration: Declaration): boolean {
@@ -90,27 +90,36 @@ export interface FlatDeclaration {
   important: boolean
 }
 
+/** Placeholder source location for synthesized AST rules. */
+export function locationStub(): Location2 {
+  return { source_index: 0, line: 0, column: 1 }
+}
+
 /**
  * lightningcss visitors surface `Option::None` as JSON `null`. Passing those
  * objects back into `transform` fails for some types (notably `Specifier` on
- * `var()` names, and `@import`/`@namespace` optionals). Drop nulls before we
- * store or re-inject AST nodes.
+ * `var()` names, unknown at-rules, and `@import`/`@namespace` optionals).
+ * Clone while dropping `null` object properties directly without JSON round-trip.
  */
-export function stripAstNulls(declaration: Declaration): Declaration {
-  return JSON.parse(
-    JSON.stringify(declaration, (_key, value: unknown) =>
-      value === null ? undefined : value
-    )
-  )
+export function stripNullsDeep<T>(value: T): T {
+  if (Array.isArray(value)) {
+    // eslint-disable-next-line @typescript-eslint/consistent-type-assertions
+    return value.map((item: unknown) => stripNullsDeep(item)) as T
+  }
+  if (typeof value === 'object' && value !== null) {
+    const out: Record<string, unknown> = {}
+    for (const [key, nested] of Object.entries(value)) {
+      if (nested === null || nested === undefined) continue
+      out[key] = stripNullsDeep(nested)
+    }
+    // eslint-disable-next-line @typescript-eslint/consistent-type-assertions
+    return out as T
+  }
+  return value
 }
 
-/** Deep-clone any LightningCSS AST value, dropping only JSON `null`s. */
-export function stripNullsDeep<T>(value: T): T {
-  return JSON.parse(
-    JSON.stringify(value, (_key, nested: unknown) =>
-      nested === null ? undefined : nested
-    )
-  )
+export function stripAstNulls(declaration: Declaration): Declaration {
+  return stripNullsDeep(declaration)
 }
 
 /** Flattens a rule's declaration block into a single ordered list, tagging each with its `!important` flag. */

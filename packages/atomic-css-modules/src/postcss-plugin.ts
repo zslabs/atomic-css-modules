@@ -75,9 +75,8 @@ export const atomicCssModulesPostcss: PluginCreator<
         return
       }
 
-      const input = root.source?.input.css
-      if (input === undefined) return
-      const rewritten = state.rewriteCssModule(filePath, input)
+      const input = root.toString()
+      const rewritten = await state.rewriteCssModule(filePath, input)
       if (!rewritten) return
       replaceRoot(root, postcss, rewritten.code, from)
     },
@@ -138,7 +137,7 @@ function pushDependencies(
   state: AtomicPluginState,
   from: string
 ): void {
-  for (const filePath of state.cssModulePaths()) {
+  for (const filePath of state.registryDependencies()) {
     result.messages.push({
       type: 'dependency',
       plugin: PLUGIN_NAME,

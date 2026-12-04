@@ -32,6 +32,8 @@ interface BuildSettings {
   mode: Mode
   plugin: AtomicCssModulesPluginOptions
   devtool?: false | 'source-map'
+  entry?: string
+  outputPath?: string
 }
 
 interface StatsModule {
@@ -81,10 +83,10 @@ function baseConfig(settings: BuildSettings): BaseConfig {
   return {
     mode: settings.mode,
     context: settings.dir,
-    entry: './src/index.js',
+    entry: settings.entry ?? './src/index.js',
     devtool: settings.devtool ?? false,
     output: {
-      path: path.join(settings.dir, 'dist'),
+      path: settings.outputPath ?? path.join(settings.dir, 'dist'),
       library: { type: 'commonjs2' },
     },
     optimization: { minimize: false },
@@ -180,7 +182,7 @@ function startWatching(compiler: CompilerLike): Watcher {
     reject: (error: unknown) => void
   }> = []
   const watchOptions = {
-    aggregateTimeout: 20,
+    aggregateTimeout: 60,
     poll: 50,
     ignored: /node_modules/,
   }
@@ -383,28 +385,175 @@ describe.each(bundlers)('$name plugin', (bundler) => {
       expect(edited).toMatch(/padding:\s*9px/)
       expect(edited).not.toMatch(/padding:\s*4px/)
 
-      await writeFile(
-        path.join(dir, 'src', 'c.module.css'),
-        '.extra { font-size: 20px; }\n'
-      )
-      await writeFile(
-        path.join(dir, 'src', 'index.js'),
-        `${SHARED_FIXTURE['index.js']}import c from "./c.module.css"\nexport const extra = c.extra\n`
-      )
+      await Promise.all([
+        writeFile(
+          path.join(dir, 'src', 'c.module.css'),
+          '.extra { font-size: 20px; }\n'
+        ),
+        writeFile(
+          path.join(dir, 'src', 'index.js'),
+          `${SHARED_FIXTURE['index.js']}import c from "./c.module.css"\nexport const extra = c.extra\n`
+        ),
+      ])
       await watcher.nextBuild()
       expect(await readOutput(dir, 'main.css')).toMatch(
         /\.font-size-20px-[a-z0-9]+/
       )
 
-      await writeFile(
-        path.join(dir, 'src', 'index.js'),
-        SHARED_FIXTURE['index.js']
-      )
-      await rm(path.join(dir, 'src', 'c.module.css'))
+      await Promise.all([
+        writeFile(
+          path.join(dir, 'src', 'index.js'),
+          SHARED_FIXTURE['index.js']
+        ),
+        rm(path.join(dir, 'src', 'c.module.css')),
+      ])
       await watcher.nextBuild()
       expect(await readOutput(dir, 'main.css')).not.toMatch(/font-size/)
     } finally {
       await watcher.close()
     }
   }, 20_000)
+
+  it('scopes emitted registry to modules used by each compilation and preserves hover & source maps', async () => {
+    const dir = await setupProject({
+      'a-index.js':
+        'import a from "./a.module.css"\nexport const classes = [a.a, a.a2]\n',
+      'b-index.js':
+        'import b from "./b.module.css"\nexport const classes = [b.b, b.b2]\n',
+      'a.module.css':
+        '.a { color: red; }\n.a2 { color: red; }\n.a:hover { background: yellow; }\n',
+      'b.module.css':
+        '.b { color: blue; }\n.b2 { color: blue; }\n.b:hover { background: pink; }\n',
+    })
+    await runOnce(
+      bundler.createCompiler({
+        dir,
+        mode: 'development',
+        devtool: 'source-map',
+        plugin: { include: ['**/*.module.css'] },
+        entry: './src/a-index.js',
+        outputPath: path.join(dir, 'dist-a'),
+      })
+    )
+    await runOnce(
+      bundler.createCompiler({
+        dir,
+        mode: 'development',
+        devtool: 'source-map',
+        plugin: { include: ['**/*.module.css'] },
+        entry: './src/b-index.js',
+        outputPath: path.join(dir, 'dist-b'),
+      })
+    )
+    const aCss = await readFile(path.join(dir, 'dist-a', 'main.css'), 'utf8')
+    const bCss = await readFile(path.join(dir, 'dist-b', 'main.css'), 'utf8')
+    expect(aCss).toMatch(/color:\s*(?:red|#f00)/)
+    expect(aCss).toMatch(/:hover\s*\{\s*background:\s*(?:yellow|#ff0)/)
+    expect(aCss).not.toMatch(/#00f|blue|pink/)
+    expect(aCss).toMatch(/sourceMappingURL/)
+    expect(bCss).toMatch(/color:\s*(?:blue|#00f)/)
+    expect(bCss).toMatch(/:hover\s*\{\s*background:\s*(?:pink|#ffc0cb)/)
+    expect(bCss).not.toMatch(/red|#f00|yellow|#ff0/)
+    expect(bCss).toMatch(/sourceMappingURL/)
+  })
 })
+
+describe('less modules', () => {
+  const lessLoader = require.resolve('less-loader')
+
+  it.each([
+    ['webpack', webpackLessCompiler],
+    ['rspack', rspackLessCompiler],
+  ] as const)(
+    '%s atomizes compiled .module.less without a second less pass',
+    async (_name, create) => {
+      const dir = await setupProject({
+        'index.js':
+          'import card from "./card.module.less"\nexport const classes = [card.a, card.b]\n',
+        'tokens.less': '@brand: red;\n',
+        'card.module.less': [
+          '@import "tokens.less";',
+          '.a { color: @brand; filter: ~"saturate(1.2)"; }',
+          '.b { color: @brand; }',
+          '',
+        ].join('\n'),
+      })
+      await runOnce(create({ dir, lessLoader }))
+      const css = await readOutput(dir, 'main.css')
+      expect(css).toMatch(/saturate\(1\.2\)/)
+      expect(css.match(/color:\s*(?:red|#f00)/g)).toHaveLength(1)
+    }
+  )
+})
+
+function webpackLessCompiler(settings: {
+  dir: string
+  lessLoader: string
+}): CompilerLike {
+  return webpack({
+    ...baseConfig({
+      dir: settings.dir,
+      mode: 'development',
+      plugin: { include: ['**/*.module.less'] },
+    }),
+    module: {
+      rules: [
+        {
+          test: /\.less$/,
+          use: [
+            MiniCssExtractPlugin.loader,
+            { loader: CSS_LOADER, options: CSS_LOADER_OPTIONS },
+            settings.lessLoader,
+          ],
+        },
+        {
+          test: /\.css$/,
+          use: [
+            MiniCssExtractPlugin.loader,
+            { loader: CSS_LOADER, options: CSS_LOADER_OPTIONS },
+          ],
+        },
+      ],
+    },
+    plugins: [
+      new MiniCssExtractPlugin(),
+      new AtomicCssModulesWebpackPlugin({ include: ['**/*.module.less'] }),
+    ],
+  })
+}
+
+function rspackLessCompiler(settings: {
+  dir: string
+  lessLoader: string
+}): CompilerLike {
+  return rspack({
+    ...baseConfig({
+      dir: settings.dir,
+      mode: 'development',
+      plugin: { include: ['**/*.module.less'] },
+    }),
+    module: {
+      rules: [
+        {
+          test: /\.less$/,
+          use: [
+            rspack.CssExtractRspackPlugin.loader,
+            { loader: CSS_LOADER, options: CSS_LOADER_OPTIONS },
+            settings.lessLoader,
+          ],
+        },
+        {
+          test: /\.css$/,
+          use: [
+            rspack.CssExtractRspackPlugin.loader,
+            { loader: CSS_LOADER, options: CSS_LOADER_OPTIONS },
+          ],
+        },
+      ],
+    },
+    plugins: [
+      new rspack.CssExtractRspackPlugin(),
+      new AtomicCssModulesWebpackPlugin({ include: ['**/*.module.less'] }),
+    ],
+  })
+}

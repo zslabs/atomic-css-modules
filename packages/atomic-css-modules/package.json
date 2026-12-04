@@ -38,20 +38,44 @@
   "types": "dist/index.d.ts",
   "exports": {
     ".": {
-      "types": "./dist/index.d.ts",
-      "import": "./dist/index.js"
+      "import": {
+        "types": "./dist/index.d.ts",
+        "default": "./dist/index.js"
+      },
+      "require": {
+        "types": "./dist/cjs/index.d.cts",
+        "default": "./dist/cjs/index.cjs"
+      }
     },
     "./vite": {
-      "types": "./dist/vite-plugin.d.ts",
-      "import": "./dist/vite-plugin.js"
+      "import": {
+        "types": "./dist/vite-plugin.d.ts",
+        "default": "./dist/vite-plugin.js"
+      },
+      "require": {
+        "types": "./dist/cjs/vite-plugin.d.cts",
+        "default": "./dist/cjs/vite-plugin.cjs"
+      }
     },
     "./postcss": {
-      "types": "./dist/postcss-plugin.d.ts",
-      "import": "./dist/postcss-plugin.js"
+      "import": {
+        "types": "./dist/postcss-plugin.d.ts",
+        "default": "./dist/postcss-plugin.js"
+      },
+      "require": {
+        "types": "./dist/cjs/postcss-plugin.d.cts",
+        "default": "./dist/cjs/postcss-plugin.cjs"
+      }
     },
     "./webpack": {
-      "types": "./dist/webpack-plugin.d.ts",
-      "import": "./dist/webpack-plugin.js"
+      "import": {
+        "types": "./dist/webpack-plugin.d.ts",
+        "default": "./dist/webpack-plugin.js"
+      },
+      "require": {
+        "types": "./dist/cjs/webpack-plugin.d.cts",
+        "default": "./dist/cjs/webpack-plugin.cjs"
+      }
     }
   },
   "publishConfig": {
@@ -59,7 +83,7 @@
   },
   "scripts": {
     "prepack": "npm run build",
-    "build": "tsc -p tsconfig.json",
+    "build": "tsc -p tsconfig.json && node ./scripts/build-cjs.mjs",
     "type:check": "tsc --project tsconfig.json --pretty --noEmit",
     "test": "vitest run",
     "test:watch": "vitest",
@@ -74,6 +98,9 @@
     "@rspack/core": "2.2.9",
     "@types/node": "26.6.2",
     "css-loader": "7.1.5",
+    "esbuild": "0.28.2",
+    "less": "4.9.1",
+    "less-loader": "13.1.0",
     "mini-css-extract-plugin": "2.10.2",
     "postcss": "8.5.32",
     "typescript": "7.0.2",

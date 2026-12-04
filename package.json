@@ -8,7 +8,7 @@
   ],
   "type": "module",
   "scripts": {
-    "prepare": "if [ -x node_modules/.bin/simple-git-hooks ]; then simple-git-hooks; fi",
+    "prepare": "node -e \"if (require('node:fs').existsSync('node_modules/simple-git-hooks/cli.js')) require('./node_modules/simple-git-hooks/cli.js')\"",
     "build": "npm run build -w @zslabs/atomic-css-modules && npm run build -w @zslabs/stylelint-atomic-css-modules",
     "test": "npm run test -w @zslabs/atomic-css-modules && npm run test -w @zslabs/stylelint-atomic-css-modules",
     "test:watch": "npm run test:watch -w @zslabs/atomic-css-modules",

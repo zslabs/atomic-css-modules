@@ -209,23 +209,29 @@ function tokenTextPreludeKey(prelude: {
   return undefined
 }
 
+const ATOMIC_SKIP_COMMENT_RE = /\/\*\s*atomic:\s*skip\s*\*\//gi
+const ATOMIC_SKIP_SENTINEL = '@__atomic_skip__;'
+
 /**
  * Run the token visitor over a CSS string (inline `token()` and expand
- * `@token-text`). Use as `atomicCssModules({ preprocess })` so modules can
- * use the same authoring as global CSS.
+ * `@token-text`). Preserves `atomic: skip` CSS comments across the
+ * LightningCSS pass so `atomicCssModules({ preprocess })` still sees them.
  */
 export function applyTokenVisitor(
   tree: TokenTree,
   code: string,
   filename = 'tokens.css'
 ): string {
+  const shielded = code.replace(ATOMIC_SKIP_COMMENT_RE, ATOMIC_SKIP_SENTINEL)
   const result = transform({
     filename,
-    code: new TextEncoder().encode(code),
+    code: new TextEncoder().encode(shielded),
     customAtRules: tokenCustomAtRules,
     visitor: createTokenVisitor(tree),
   })
-  return new TextDecoder().decode(result.code)
+  return new TextDecoder()
+    .decode(result.code)
+    .replaceAll(ATOMIC_SKIP_SENTINEL, '/* atomic: skip */')
 }
 
 /**

@@ -2,6 +2,7 @@ import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
+import { findMatchingFiles } from '../src/plugin-state.js'
 import {
   ATOMIC_REGISTRY_ID,
   RESOLVED_ATOMIC_REGISTRY_ID,
@@ -113,6 +114,29 @@ describe('vite plugin atomization report', () => {
     expect(messages).toHaveLength(1)
     expect(messages[0]).toMatch(/^atomic-css-modules: 1 atom, 1 skipped rule/)
   })
+
+  it('matches the same files via the Node 20 recursive readdir fallback while pruning node_modules', async () => {
+    const dir = await mkdtemp(path.join(tmpdir(), 'atomic-glob-fallback-'))
+    temps.push(dir)
+    const nested = path.join(dir, 'src', 'ui')
+    const vendor = path.join(dir, 'node_modules', 'pkg')
+    await (await import('node:fs/promises')).mkdir(nested, { recursive: true })
+    await (await import('node:fs/promises')).mkdir(vendor, { recursive: true })
+    const kept = path.join(nested, 'btn.module.css')
+    await writeFile(kept, '.a { color: red; }\n')
+    await writeFile(
+      path.join(vendor, 'ignored.module.css'),
+      '.b { color: blue; }\n'
+    )
+
+    const fallbackMatches = await findMatchingFiles(
+      dir,
+      ['**/*.module.css'],
+      ['**/node_modules/**'],
+      true
+    )
+    expect(fallbackMatches).toEqual([kept])
+  })
 })
 
 describe('vite plugin virtual registry', () => {
@@ -144,7 +168,11 @@ describe('vite plugin virtual registry', () => {
       throw new Error('expected transform function')
     }
 
-    const result = transform.call({}, '.button { color: red; }\n', cssPath)
+    const result = await transform.call(
+      {},
+      '.button { color: red; }\n',
+      cssPath
+    )
     if (!result || typeof result === 'string') {
       throw new Error('expected transform result')
     }
@@ -153,7 +181,7 @@ describe('vite plugin virtual registry', () => {
     expect(result.map).toBeFalsy()
   })
 
-  it('emits a source map when css.devSourcemap is enabled', () => {
+  it('emits a source map when css.devSourcemap is enabled', async () => {
     const plugin = atomicCssModules({ include: ['**/*.module.css'] })
     const configResolved = plugin.configResolved
     if (typeof configResolved !== 'function') {
@@ -169,7 +197,7 @@ describe('vite plugin virtual registry', () => {
     if (typeof transform !== 'function') {
       throw new Error('expected transform function')
     }
-    const result = transform.call(
+    const result = await transform.call(
       {},
       '.button { color: red; }\n',
       '/app/button.module.css'
@@ -194,7 +222,7 @@ describe('vite plugin virtual registry', () => {
     if (typeof serveTransform !== 'function') {
       throw new Error('expected transform function')
     }
-    const serveResult = serveTransform.call({}, css, filePath)
+    const serveResult = await serveTransform.call({}, css, filePath)
     if (!serveResult || typeof serveResult === 'string') {
       throw new Error('expected transform result')
     }
@@ -215,7 +243,7 @@ describe('vite plugin virtual registry', () => {
     if (typeof hashedTransform !== 'function') {
       throw new Error('expected transform function')
     }
-    const hashedResult = hashedTransform.call({}, css, filePath)
+    const hashedResult = await hashedTransform.call({}, css, filePath)
     if (!hashedResult || typeof hashedResult === 'string') {
       throw new Error('expected transform result')
     }
@@ -225,14 +253,14 @@ describe('vite plugin virtual registry', () => {
     )
   })
 
-  it('injects the virtual registry import into JS files that load CSS modules', () => {
+  it('injects the virtual registry import into JS files that load CSS modules', async () => {
     const plugin = atomicCssModules()
     const transform = plugin.transform
     if (typeof transform !== 'function') {
       throw new Error('expected transform function')
     }
 
-    const result = transform.call(
+    const result = await transform.call(
       {},
       'import styles from "./App.module.css"\n',
       '/app/src/App.tsx'
@@ -244,14 +272,14 @@ describe('vite plugin virtual registry', () => {
     expect(result.code).toContain('import styles from "./App.module.css"')
   })
 
-  it('injects the registry for a dynamic import that still has a .module.css literal', () => {
+  it('injects the registry for a dynamic import that still has a .module.css literal', async () => {
     const plugin = atomicCssModules()
     const transform = plugin.transform
     if (typeof transform !== 'function') {
       throw new Error('expected transform function')
     }
 
-    const result = transform.call(
+    const result = await transform.call(
       {},
       'const styles = await import("./App.module.css")\n',
       '/app/src/App.tsx'
@@ -262,10 +290,38 @@ describe('vite plugin virtual registry', () => {
     expect(result.code).toContain(`import "${ATOMIC_REGISTRY_ID}"`)
   })
 
-  it('runs preprocess before scan and rewrite', () => {
+  it('skips ?raw and ?url CSS module queries', async () => {
+    const plugin = atomicCssModules({ include: ['**/*.module.css'] })
+    const configResolved = plugin.configResolved
+    if (typeof configResolved !== 'function') {
+      throw new Error('expected configResolved function')
+    }
+    configResolved({ root: '/app', command: 'serve' })
+
+    const transform = plugin.transform
+    if (typeof transform !== 'function') {
+      throw new Error('expected transform function')
+    }
+    expect(
+      await transform.call(
+        {},
+        '.button { color: red; }\n',
+        '/app/button.module.css?raw'
+      )
+    ).toBeNull()
+    expect(
+      await transform.call(
+        {},
+        '.button { color: red; }\n',
+        '/app/button.module.css?url'
+      )
+    ).toBeNull()
+  })
+
+  it('runs async preprocess and custom suffixes before scan and rewrite', async () => {
     const plugin = atomicCssModules({
-      include: ['**/*.module.css'],
-      preprocess: (code) => code.replace('TOKEN_RED', 'red'),
+      include: ['**/*.m.css'],
+      preprocess: async (code) => code.replace('TOKEN_RED', 'red'),
     })
     const configResolved = plugin.configResolved
     if (typeof configResolved !== 'function') {
@@ -277,10 +333,20 @@ describe('vite plugin virtual registry', () => {
     if (typeof transform !== 'function') {
       throw new Error('expected transform function')
     }
-    const result = transform.call(
+    const jsResult = await transform.call(
+      {},
+      'import styles from "./button.m.css"\n',
+      '/app/App.tsx'
+    )
+    if (!jsResult || typeof jsResult === 'string') {
+      throw new Error('expected JS transform result')
+    }
+    expect(jsResult.code).toContain(`import "${ATOMIC_REGISTRY_ID}"`)
+
+    const result = await transform.call(
       {},
       '.button { color: TOKEN_RED; }\n',
-      '/app/button.module.css'
+      '/app/button.m.css'
     )
     if (!result || typeof result === 'string') {
       throw new Error('expected transform result')

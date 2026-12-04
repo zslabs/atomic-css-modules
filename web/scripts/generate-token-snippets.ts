@@ -33,7 +33,9 @@ const REM_VALUE_RE = /(-?\d*\.?\d+)rem\b/g
 function formatTokenDisplay(value: string): string {
   return value.replace(REM_VALUE_RE, (match, rem: string) => {
     const px = Number(rem) * REM_BASE_PX
-    const pxLabel = Number.isInteger(px) ? String(px) : String(Number(px.toFixed(4)))
+    const pxLabel = Number.isInteger(px)
+      ? String(px)
+      : String(Number(px.toFixed(4)))
     return `${match} (${pxLabel}px)`
   })
 }

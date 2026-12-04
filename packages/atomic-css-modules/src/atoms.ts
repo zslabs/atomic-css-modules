@@ -8,15 +8,21 @@ import type { Atom, ScanFileResult } from './types.js'
 /**
  * Ensures every atom has a distinct class name. First-seen key keeps its
  * name; later keys that collide are reallocated (`-2`, `-3`, …).
+ * Returns true if any atom's class name was remapped.
  */
-export function ensureUniqueAtomNames(atoms: Map<string, Atom>): void {
+export function ensureUniqueAtomNames(atoms: Map<string, Atom>): boolean {
   const taken = new Set<string>()
+  let remapped = false
   for (const atom of atoms.values()) {
     const unique = allocateUniqueClassName(taken, atom.className)
     taken.add(unique)
-    atom.hash = unique
-    atom.className = unique
+    if (atom.hash !== unique || atom.className !== unique) {
+      atom.hash = unique
+      atom.className = unique
+      remapped = true
+    }
   }
+  return remapped
 }
 
 /** Rebuilds `atomHashes` from `atomKeys` using the (possibly remapped) atom map. */

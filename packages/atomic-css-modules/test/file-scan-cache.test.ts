@@ -93,4 +93,14 @@ describe('FileScanCache', () => {
 
     expect(forward.snapshot().registryCss).toBe(reverse.snapshot().registryCss)
   })
+
+  it('filters registryCss down to a subset of module paths via registryFor', () => {
+    const cache = new FileScanCache()
+    cache.update({ filePath: 'a.module.css', code: '.a { color: red; }\n' })
+    cache.update({ filePath: 'b.module.css', code: '.b { color: blue; }\n' })
+
+    const onlyA = cache.registryFor(new Set(['a.module.css']))
+    expect(onlyA?.css).toMatch(/color:\s*(red|#f00)/)
+    expect(onlyA?.css).not.toMatch(/blue|#00f/)
+  })
 })

@@ -2,12 +2,22 @@ import {
   SKIP_REASON_LEGEND,
   classifyEligibleGroup,
   findShorthandConflicts,
+  isAtomicSkipCommentText,
   parseSelectorList,
+  printSelectorList,
+  propertiesOverlap,
   resolveNesting,
   skipReasonForSelectors,
   type SkipReason,
 } from '@zslabs/atomic-css-modules'
-import type { AtRule, Comment, Container, Node, Rule } from 'postcss'
+import type {
+  AtRule,
+  Comment,
+  Container,
+  Declaration,
+  Node,
+  Rule,
+} from 'postcss'
 import stylelint from 'stylelint'
 
 const { createPlugin, utils } = stylelint
@@ -22,6 +32,8 @@ export const messages = ruleMessages(ruleName, {
     `Selector "${selector}" cannot be composed (${reason}: ${SKIP_REASON_LEGEND[reason]})`,
   rejectedDeclaration: (property: string) =>
     `Declaration "${property}" cannot be composed (shorthand-conflict: ${SKIP_REASON_LEGEND['shorthand-conflict']})`,
+  rejectedConflict: (property: string, otherSelector: string) =>
+    `Declaration "${property}" conflicts with "${otherSelector}" (${SKIP_REASON_LEGEND['override-conflict']})`,
 })
 
 export const meta = {
@@ -31,12 +43,11 @@ export const meta = {
 export interface NoNonComposableOptions {
   selectors?: boolean
   declarations?: boolean
+  conflicts?: boolean
 }
 
-const SKIP_BODY = /^atomic:\s*skip$/i
-
 function isSkipComment(node: Comment): boolean {
-  return SKIP_BODY.test(node.text.trim())
+  return isAtomicSkipCommentText(node.text)
 }
 
 function hasAtomicSkipComment(rule: Rule): boolean {
@@ -53,15 +64,32 @@ function isAtRule(node: Node): node is AtRule {
   return node.type === 'atrule'
 }
 
-function isInsideKeyframes(node: Node): boolean {
+function isInsideNonStyleAtRule(node: Node): boolean {
   let current: Node | undefined | null = node.parent
   while (current) {
-    if (isAtRule(current) && /keyframes$/i.test(current.name)) {
+    if (
+      isAtRule(current) &&
+      /(?:keyframes|font-feature-values)$/i.test(current.name)
+    ) {
       return true
     }
     current = current.parent
   }
   return false
+}
+
+function conditionSignature(node: Rule): string {
+  const wrappers: string[] = []
+  let current: Node | undefined | null = node.parent
+  while (current) {
+    if (isAtRule(current)) {
+      wrappers.unshift(
+        `@${current.name.toLowerCase()} ${current.params.trim()}`
+      )
+    }
+    current = current.parent
+  }
+  return wrappers.join(' > ')
 }
 
 function resolveAgainstParents(
@@ -74,12 +102,14 @@ function resolveAgainstParents(
   )
 }
 
-function directDeclarationProps(rule: Rule): string[] {
-  const properties: string[] = []
+function directDeclarations(rule: Rule): Declaration[] {
+  const declarations: Declaration[] = []
   for (const child of rule.nodes ?? []) {
-    if (child.type === 'decl') properties.push(child.prop)
+    if (child.type === 'decl' && child.prop !== 'composes') {
+      declarations.push(child)
+    }
   }
-  return properties
+  return declarations
 }
 
 function walkContainer(
@@ -101,6 +131,13 @@ function walkContainer(
   })
 }
 
+interface ConflictCandidate {
+  decl: Declaration
+  selectorLabel: string
+  pseudoKey: string
+  conditionKey: string
+}
+
 const ruleFunction = (
   primary: unknown,
   secondaryOptions?: NoNonComposableOptions
@@ -118,6 +155,7 @@ const ruleFunction = (
         possible: {
           selectors: [true, false],
           declarations: [true, false],
+          conflicts: [true, false],
         },
         optional: true,
       }
@@ -127,9 +165,11 @@ const ruleFunction = (
 
     const checkSelectors = secondaryOptions?.selectors !== false
     const checkDeclarations = secondaryOptions?.declarations !== false
+    const checkConflicts = secondaryOptions?.conflicts === true
+    const candidates: ConflictCandidate[] = []
 
     walkContainer(root, [], (rule, resolved) => {
-      if (isInsideKeyframes(rule)) return
+      if (isInsideNonStyleAtRule(rule)) return
       if (hasAtomicSkipComment(rule)) return
 
       const resolvedList = [...resolved]
@@ -146,26 +186,77 @@ const ruleFunction = (
         })
       }
 
-      if (!checkDeclarations) return
+      const decls = directDeclarations(rule)
+      if (decls.length === 0) return
 
-      const properties = directDeclarationProps(rule)
-      if (properties.length === 0) return
+      const shorthandConflicts = findShorthandConflicts(
+        decls.map((decl) => decl.prop)
+      )
 
-      const conflicts = findShorthandConflicts(properties)
-      if (conflicts.size === 0) return
+      if (checkDeclarations && shorthandConflicts.size > 0) {
+        for (const decl of decls) {
+          if (!shorthandConflicts.has(decl.prop)) continue
+          report({
+            result,
+            ruleName,
+            message: messages.rejectedDeclaration(decl.prop),
+            node: decl,
+            word: decl.prop,
+          })
+        }
+      }
 
-      for (const child of rule.nodes ?? []) {
-        if (child.type !== 'decl') continue
-        if (!conflicts.has(child.prop)) continue
-        report({
-          result,
-          ruleName,
-          message: messages.rejectedDeclaration(child.prop),
-          node: child,
-          word: child.prop,
-        })
+      if (!checkConflicts || !classifications) return
+      const conditionKey = conditionSignature(rule)
+      for (const classification of classifications) {
+        const selectorLabel = printSelectorList([
+          classification.strippedSelector,
+        ])
+        const pseudoKey = JSON.stringify(classification.pseudo)
+        for (const decl of decls) {
+          if (shorthandConflicts.has(decl.prop)) continue
+          candidates.push({ decl, selectorLabel, pseudoKey, conditionKey })
+        }
       }
     })
+
+    if (!checkConflicts || candidates.length < 2) return
+
+    const reported = new Map<Declaration, string>()
+    for (let i = 0; i < candidates.length; i++) {
+      const left = candidates[i]
+      if (!left) continue
+      for (let j = i + 1; j < candidates.length; j++) {
+        const right = candidates[j]
+        if (!right) continue
+        if (left.decl.important !== right.decl.important) continue
+        if (left.pseudoKey !== right.pseudoKey) continue
+        if (left.conditionKey !== right.conditionKey) continue
+        if (!propertiesOverlap(left.decl.prop, right.decl.prop)) continue
+        if (
+          left.decl.prop === right.decl.prop &&
+          left.decl.value.trim() === right.decl.value.trim()
+        ) {
+          continue
+        }
+        if (!reported.has(left.decl)) {
+          reported.set(left.decl, right.selectorLabel)
+        }
+        if (!reported.has(right.decl)) {
+          reported.set(right.decl, left.selectorLabel)
+        }
+      }
+    }
+
+    for (const [decl, otherSelector] of reported) {
+      report({
+        result,
+        ruleName,
+        message: messages.rejectedConflict(decl.prop, otherSelector),
+        node: decl,
+        word: decl.prop,
+      })
+    }
   }
 }
 
