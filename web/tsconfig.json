@@ -5,6 +5,7 @@
     "module": "ESNext",
     "moduleResolution": "bundler",
     "jsx": "react-jsx",
+    "allowImportingTsExtensions": true,
     "noEmit": true,
     "types": ["vite/client"],
     "paths": {
@@ -12,5 +13,10 @@
     }
   },
   "include": ["src", "stylelint"],
-  "exclude": ["node_modules", ".output", ".nitro", ".tanstack"]
+  "exclude": ["node_modules", ".output", ".nitro", ".tanstack"],
+  "contentMappers": [
+    {
+      "package": "css-modules-content-mapper"
+    }
+  ]
 }
